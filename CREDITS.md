@@ -85,7 +85,9 @@ measurements.
 - **Lazm**: the first Linux RDNA3 test (RX 7900 XTX). He found the RDNA GEMV trap and its source line. On amd-rc1
   he found why a long read stopped on native Linux (#11): the 20th context checkpoint, with a stack of the copy that
   never finished, the same stop on a stock llama.cpp build, and the workaround. This led to the checkpoints-off
-  default of amd-rc2.
+  default of amd-rc2. Then he found the cause: the locked-memory limit (`ulimit -l` 8192 KiB), with the control as
+  his normal user (only the limit raised: 8/8 at 245,000 tokens with checkpoints on), and the systemd trap (the user
+  manager's LimitMEMLOCK keeps a limits.conf line from reaching the session). This is the rule of amd-rc3.
 - **Abdelrahman Waref ([awaref.me](https://awaref.me/))**: the first Windows RDNA3 test (RX 7900 XTX,
   amd-test-win1: KL -0.15 % against our CUDA engine, all checks PASS).
 - **Mustafa YILDIRIM ([@mustafayildirim](https://github.com/mustafayildirim))**: the first RDNA4 test (Radeon AI PRO
