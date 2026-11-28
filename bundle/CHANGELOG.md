@@ -5,6 +5,26 @@ the same for every version below: when a new bundle comes out, download only the
 [Releases page](https://github.com/professorpalmer/Kintsugi-27B/releases) also has the engine source
 (`Kintsugi-27B-v1-engine-src-c07efbec5.tar.gz`, sha256 `0e8f2a1c3c293ce83ca9892e2ba61a3b3beaaa8870ecc907f2a047092d6391b7`).
 
+## v1.2.3 (2026-11-28)
+
+- The same model file (sha256 `0510bae8...`) and the same engine (`726bcfb15`) as v1.2.2: no engine file changed.
+- **Tool rules for agents (`KINTSUGI_TOOL_RULES`, default off):** with `KINTSUGI_TOOL_RULES=on` (Linux
+  `--tool-rules on`, Windows `-ToolRules on`) the layer adds three short rules (`layer/tool-rules.txt`) to the system
+  message of each request that **carries tools**: call only the tools in the list; a check or action that is not in
+  the list is a step for the user (ask the user to do it and to tell you the result); before a hand-over, try every
+  allowed step and ask about the user's circumstances; hand over only when the allowed steps are used up. Requests
+  without tools (a chat, a code agent that writes code blocks) go to the model unchanged. The rules need the layer
+  (`KINTSUGI_LAYER=1`, the default); with the layer off the launcher prints one note. With the rules on the launcher
+  prints one `rules` line. With the rules off, the launcher output and command lines are the same as v1.2.2.
+- **VRAM plan with 2 to 4 slots and drafting:** the plan counted each copy of the recurrent state as 150 MiB; measured,
+  it is about 199 MiB, and with MTP the engine keeps 4 copies per slot for any draft size up to 3. The MTP draft context
+  (min(window, 20,736 x N) tokens, about 2 KiB each) is now counted too. At 4 slots with MTP the old plan was about
+  700 MiB low, so the server could spill to system RAM on a 12 GB card (slow; the answers stayed correct). When the
+  slots do not fit, the `WARN` line now names the settings that fit (for example `-np 3`, `KINTSUGI_CTX=32768`,
+  `KINTSUGI_DRAFT=off`). On a 12 GB card, 4 slots with MTP do not fit with the launcher's margin; 3 slots do. One slot
+  (the default): no change.
+- `CREDITS.md` in the packages is the repository's file again (the v1.2.2 packages had an older copy).
+
 ## v1.2.2 (2026-11-27)
 
 - The same model file (sha256 `0510bae8...`) as v1.2.1. New engine source `726bcfb15` (v1.2.1's `7d9bb6296` + the

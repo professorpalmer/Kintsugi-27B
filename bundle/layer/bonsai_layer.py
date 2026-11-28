@@ -323,6 +323,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
     interpreter = True    # default for "code_interpreter" (requests without client tools); --no-interpreter: off (Escha)
     slots = None          # slot_cache.SlotCache when BONSAI_SLOT_SAVE_PATH is set (saved conversations on disk)
     strip_stray_tags = True   # default for "strip_stray_tags": remove stray closing tags after an answer
+    system_note = None    # --system-note: text added to the system message of requests with client tools
     _strip_tags = False   # this request: set in do_POST
     protocol_version = "HTTP/1.1"
     _vision = None        # the server's /props modalities.vision; None = not asked yet
@@ -1120,6 +1121,23 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             if body.get("stream"):
                 return self._with_slots(body, lambda: self._stream("POST", json.dumps(body).encode()))
             return self._with_slots(body, lambda: self._reply(*self._forward("POST", json.dumps(body).encode())))
+        # --system-note FILE (the launchers' tool rules, layer/tool-rules.txt): one fixed text is added, after a blank
+        # line, to the first system message of a chat request that carries client tools (an agent request); a request
+        # with no system message gets one. Off (None) by default: then nothing here runs and the request is forwarded
+        # unchanged. Requests without tools are never changed.
+        if self.system_note and (body.get("tools") or []):
+            msgs_n = list(body.get("messages") or [])
+            i = next((k for k, m in enumerate(msgs_n) if isinstance(m, dict) and m.get("role") == "system"), None)
+            if i is None:
+                msgs_n.insert(0, {"role": "system", "content": self.system_note})
+            else:
+                m = dict(msgs_n[i]); c = m.get("content")
+                if isinstance(c, list):
+                    m["content"] = list(c) + [{"type": "text", "text": "\n\n" + self.system_note}]
+                else:
+                    m["content"] = (c or "") + "\n\n" + self.system_note
+                msgs_n[i] = m
+            body["messages"] = msgs_n
         # server-side preprocessing for every chat request (streamed or not, with or without client tools)
         msgs0 = list(body.get("messages") or [])
         info = {"images_removed": images_removed} if images_removed else {}
@@ -1275,6 +1293,8 @@ if __name__ == "__main__":
                     help="do not offer run_python by default (a request can still ask with \"code_interpreter\": true)")
     ap.add_argument("--no-strip-stray-tags", action="store_true",
                     help="do not remove stray closing tags after an answer by default")
+    ap.add_argument("--system-note", default=None,
+                    help="a text file added to the system message of requests with client tools (the tool rules)")
     a = ap.parse_args()
     Proxy.api_key = os.environ.get("BONSAI_LAYER_KEY") or None
     Proxy.upstream, Proxy.max_rounds = a.upstream, a.max_rounds
@@ -1287,6 +1307,8 @@ if __name__ == "__main__":
     Proxy.finish_note = not a.no_finish_note
     Proxy.example_check = not a.no_example_check
     Proxy.strip_stray_tags = not a.no_strip_stray_tags
+    if a.system_note:
+        Proxy.system_note = open(a.system_note, encoding="utf-8").read().strip() or None
     # The layer talks only to the server on this computer: no proxy (environment or Windows settings) for it. urlopen
     # keeps the proxy settings of its first call for the life of the process, so a proxy set then would carry every
     # request to the server port.

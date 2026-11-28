@@ -2,10 +2,11 @@
 # Kintsugi-27B on one 12 GB NVIDIA card (RTX 20 / 30 / 40 / 50, H100), Linux x86_64: 262,144-token window, tiered K/V cache,
 # MTP + lookup drafting. The same defaults and checks as start-server.ps1 of the Windows bundle.
 #
-#   ./start-server.sh [--port 8080] [--wait] [--dry-run]
+#   ./start-server.sh [--port 8080] [--tool-rules on|off] [--wait] [--dry-run]
 #
 #   --wait     wait until the server answers, send one warm-up request, print the VRAM in use, then return
 #   --dry-run  print the settings and the server command line, start nothing
+#   --tool-rules on|off  the same as KINTSUGI_TOOL_RULES (the flag wins)
 #
 # The model file goes in models/Kintsugi-27B-12G.gguf (see README.md). It listens on 127.0.0.1 only (this computer),
 # unless you set KINTSUGI_HOST. Stop it with: ./stop.sh
@@ -34,6 +35,10 @@
 #                          then set KINTSUGI_KEY_FILE too, or anyone on the network can use your GPU)
 #   KINTSUGI_KEY_FILE      API key file; with it, clients must send "Authorization: Bearer <key>"
 #   KINTSUGI_LAYER         1 (default) = saved conversations through the layer (needs Python 3.10+); 0 = plain server
+#   KINTSUGI_TOOL_RULES    off (default) | on: the layer adds three short rules (layer/tool-rules.txt) to the system
+#                          message of each request that carries tools (agents): call only the listed tools, ask the
+#                          user to do a step that no listed tool can do, hand over only when the allowed steps are
+#                          used up. Requests without tools do not change. Needs the layer (KINTSUGI_LAYER=1)
 #   KINTSUGI_SLOT_SAVE_PATH  folder of the saved conversations (default slots/ in this folder)
 #   KINTSUGI_SLOT_CACHE_GB   size limit of that folder in GB (default 20; the oldest files are removed past it)
 #   KINTSUGI_CPU           auto (default: the CPU library that this CPU can run) | avx2 | avx (the AVX + F16C library,
@@ -53,14 +58,15 @@ pick() {   # pick NAME DEFAULT: KINTSUGI_NAME, else ESCHA_NAME, else DEFAULT
   local a="KINTSUGI_$1" b="ESCHA_$1"
   if [ -n "${!a:-}" ]; then echo "${!a}"; elif [ -n "${!b:-}" ]; then echo "${!b}"; else echo "$2"; fi
 }
-PORT=8080; WAIT=0; DRY=0
+PORT=8080; WAIT=0; DRY=0; RULES_FLAG=""
 ORIG_ARGS=("$@")   # for the one DFlash2 -> MTP retry (retry_mtp below)
 while [ $# -gt 0 ]; do
   case "$1" in
     --port) PORT="$2"; shift 2 ;;
     --wait) WAIT=1; shift ;;
     --dry-run) DRY=1; shift ;;
-    *) echo "unknown argument: $1 (use --port N, --wait, --dry-run)"; exit 2 ;;
+    --tool-rules) RULES_FLAG="${2:-}"; shift 2 ;;
+    *) echo "unknown argument: $1 (use --port N, --tool-rules on|off, --wait, --dry-run)"; exit 2 ;;
   esac
 done
 
@@ -72,6 +78,10 @@ THINK="$(pick THINK medium)"
 # Reasoning effort: the template accepts xhigh, medium and low (it stops with an error on any other word).
 EFFORT="$(pick EFFORT medium | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
 case "$EFFORT" in medium|xhigh|low) ;; *) echo "KINTSUGI_EFFORT must be medium, xhigh or low (got '$EFFORT')"; exit 1 ;; esac
+# Tool rules (layer/tool-rules.txt): the default of this release.
+TOOL_RULES_DEFAULT=off
+RULES="${RULES_FLAG:-$(pick TOOL_RULES $TOOL_RULES_DEFAULT)}"; RULES="$(echo "$RULES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+case "$RULES" in on|1) RULES=on ;; off|0) RULES=off ;; *) echo "KINTSUGI_TOOL_RULES (or --tool-rules) must be on or off (got '$RULES')"; exit 1 ;; esac
 # The CUDA runtime in bin/ sets the driver floor. This build uses CUDA 12.8, which needs driver 570 or newer.
 MIN_DRIVER=570
 if [ ! -f "$MODEL" ]; then
@@ -234,8 +244,10 @@ if [ "$VISION" != off ] && [ "$MODE" = dflash ]; then
 fi
 # ---- More than one slot (-np N or --parallel N in KINTSUGI_EXTRA): the VRAM of the recurrent state -------------------
 # One slot (the default) keeps one copy of the recurrent state (about 150 MiB) and the fast rollback. With N slots and
-# drafting, the engine keeps 1 + D copies for each slot (D = the draft size: 7 for DFlash2, 3 for MTP), so that it can
-# roll back rejected draft tokens: about 150 MiB x (1 + D) x N. (Up to v1.2.1 a rollback with 3 or more slots could
+# drafting, the engine keeps 1 + D copies for each slot (D = the draft size: 7 for DFlash2, 3 for MTP: also 3 for
+# KINTSUGI_DRAFT=1 or 2), so that it can roll back rejected draft tokens: about 199 MiB for each copy (measured with
+# MTP, v1.2.3: 199 x 4 x N - 245 MiB more than one slot), and with MTP the draft context grows with the slots
+# (min(window, 20,736 x N) tokens, about 2 KiB each above 32,768). (Up to v1.2.1 a rollback with 3 or more slots could
 # read the copies of another slot, and an answer broke off into unrelated text: found by the NetSphere lab, 2026-11-27.
 # v1.2.2 fixes it; LLAMA_RS_MULTI_SEQ_GUARD=1 turns drafting off with more than one slot, as a safety net.)
 SLOTS=1
@@ -243,15 +255,25 @@ read -r -a SLOT_ARGS <<< "$(pick EXTRA '')"
 for ((i = 0; i + 1 < ${#SLOT_ARGS[@]}; i++)); do
   case "${SLOT_ARGS[i]}" in -np|--parallel) case "${SLOT_ARGS[i+1]}" in ''|*[!0-9]*) ;; *) SLOTS="${SLOT_ARGS[i+1]}" ;; esac ;; esac
 done
+rs_mib() {   # rs_mib SLOTS MODE: VRAM (MiB) of the state copies and the MTP draft context, more than one slot takes
+  local n=$1 m=$2 k=1 d r a b
+  [ "$n" -gt 1 ] || { echo 0; return; }
+  case "$m" in dflash) k=8 ;; mtp) d=$MTP_DRAFT; [ "$d" -lt 3 ] && d=3; k=$((1 + d)) ;; esac
+  if [ $k = 1 ]; then r=$((199 * n - 199)); else r=$((199 * k * n - 245)); fi
+  if [ "$m" = mtp ]; then
+    a=$((20736 * n)); b=$a; [ $a -gt "$CTX" ] && a=$CTX; [ $b -gt 32768 ] && b=32768; [ $a -gt $b ] && r=$((r + (a - b) * 2 / 1024))
+  fi
+  echo $r
+}
 RS_MIB=0
 if [ "$SLOTS" -gt 1 ]; then
   if [ -n "${LLAMA_RS_MULTI_SEQ_GUARD:-}" ] && [ "${LLAMA_RS_MULTI_SEQ_GUARD}" != 0 ] && [ "$MODE" != off ]; then
     MODE=off; DRAFTER_MIB=0
     DRAFT_NOTE="note   $SLOTS slots (-np $SLOTS) and LLAMA_RS_MULTI_SEQ_GUARD: drafting is off."
   fi
-  RS_D=0; [ "$MODE" = dflash ] && RS_D=7; [ "$MODE" = mtp ] && RS_D=$MTP_DRAFT
-  RS_MIB=$(( 150 * (1 + RS_D) * SLOTS - 150 ))
-  RS_NOTE="note   $SLOTS slots (-np $SLOTS): the recurrent state takes about $(( 150 * (1 + RS_D) * SLOTS )) MiB of VRAM ($(( 1 + RS_D )) x 150 MiB for each slot)."
+  RS_K=1; [ "$MODE" = dflash ] && RS_K=8; if [ "$MODE" = mtp ]; then RS_K=$MTP_DRAFT; [ "$RS_K" -lt 3 ] && RS_K=3; RS_K=$((1 + RS_K)); fi
+  RS_MIB=$(rs_mib "$SLOTS" "$MODE")
+  RS_NOTE="note   $SLOTS slots (-np $SLOTS): the recurrent state copies$([ "$MODE" = mtp ] && echo ' and the MTP draft context') take about $RS_MIB MiB more VRAM than one slot ($RS_K $([ $RS_K = 1 ] && echo copy || echo copies) of the state, about 199 MiB each, for each slot)."
 fi
 IMG_MAX="$(pick IMAGE_MAX_TOKENS 2048)"
 # Measured for the 629,247,008-byte Q8_0 projector at a 2048-token cap; another file moves it by the difference.
@@ -365,6 +387,19 @@ if [ $USE_LAYER = 1 ]; then
     USE_LAYER=0
   fi
 fi
+# ---- Tool rules: the layer adds layer/tool-rules.txt to the system message of requests that carry tools.
+RULES_ARGS=(); RULES_LINE=""
+if [ "$RULES" = on ]; then
+  RULES_FILE="$ROOT/layer/tool-rules.txt"
+  if [ $USE_LAYER = 0 ]; then
+    RULES_LINE="note   tool rules are off: they need the layer (KINTSUGI_LAYER=1 and Python 3.10+)"
+  elif [ ! -f "$RULES_FILE" ]; then
+    echo "tool rules file not found: $RULES_FILE (unpack the bundle again, or set KINTSUGI_TOOL_RULES=off)"; exit 1
+  else
+    RULES_ARGS=(--system-note "$RULES_FILE")
+    RULES_LINE="rules  tool rules on: the layer adds layer/tool-rules.txt (sha256 $(sha256sum "$RULES_FILE" | cut -c1-16)) to the system message of requests with tools; KINTSUGI_TOOL_RULES=off turns them off"
+  fi
+fi
 SERVER_PORT=$PORT
 SLOT_DIR=""
 if [ $USE_LAYER = 1 ]; then
@@ -396,8 +431,24 @@ ALIAS="$(pick ALIAS kintsugi)"
 echo "Kintsugi-27B"
 echo "model  $(basename "$MODEL")"
 echo "listen $LISTEN:$PORT$([ $USE_LAYER = 1 ] && echo " (layer; llama-server on 127.0.0.1:$SERVER_PORT)")$([ -n "$KEY_FILE" ] && echo ", API key on")"
-if [ "$SLOTS" -gt 1 ] && [ $((FIXED + GROWTH + MARGIN + 600)) -gt "$CEILING" ]; then
-  echo "WARN   $SLOTS slots with this drafting need about $FIXED MiB of VRAM before any K/V cell; the limit on this card is $CEILING MiB. The load can fail with \"out of memory\". Use fewer slots, or KINTSUGI_DRAFT=mtp (fewer state copies) or KINTSUGI_DRAFT=off."
+if [ "$SLOTS" -gt 1 ]; then
+  need_at() {   # need_at SLOTS MODE: VRAM with the fewest K/V cells in VRAM (3,328), the growth and the margin
+    local f=$((9473 + HEAD_MIB - HEAD2_MIB + VISION_MIB + $(rs_mib "$1" "$2"))) g=222
+    [ "$2" = dflash ] && { f=$((f + DRAFTER_MIB)); g=$((g + 128)); }
+    [ "$VISION" = gpu ] && g=$((g + 512))
+    echo $(( f + g + MARGIN + (3328 * CELL * 15 / 16 + CTX * CELL / 16) / 1048576 ))
+  }
+  LIM=$TOTAL; [ "$CEILING" -lt "$LIM" ] && LIM=$CEILING; LIM=$((LIM - USED))
+  NEED=$(need_at "$SLOTS" "$MODE")
+  if [ "$NEED" -gt "$LIM" ]; then
+    ADV=""; MAXN=1
+    for ((k = SLOTS - 1; k >= 2; k--)); do [ "$(need_at $k "$MODE")" -le "$LIM" ] && { MAXN=$k; break; }; done
+    ADV="-np $MAXN"
+    if [ "$MODE" = mtp ] && [ "$CTX" -gt 32768 ]; then C0=$CTX; CTX=32768; [ "$(need_at "$SLOTS" mtp)" -le "$LIM" ] && ADV="$ADV, or KINTSUGI_CTX=32768 (window 32,768)"; CTX=$C0; fi
+    [ "$MODE" = dflash ] && [ "$(need_at "$SLOTS" mtp)" -le "$LIM" ] && ADV="$ADV, or KINTSUGI_DRAFT=mtp"
+    [ "$(need_at "$SLOTS" off)" -le "$LIM" ] && ADV="$ADV, or KINTSUGI_DRAFT=off (no drafting)"
+    echo "WARN   $SLOTS slots with this drafting do not fit this card: they need about $NEED MiB with the fewest K/V cells in VRAM (3,328) and the margin; the limit is $LIM MiB. The load can fail with \"out of memory\". Use $ADV."
+  fi
 fi
 echo "kv     $KV, tiered: cells 0..$CELLS in VRAM, $CELLS..$CTX in system RAM (free $((TOTAL - USED)) MiB, reserved $RESERVED, ceiling $CEILING, fixed $FIXED, growth $GROWTH, margin $MARGIN ($MARGIN_WHY))"
 echo "template $([ "$TEMPLATE" = model ] && echo "the model file's own" || echo "$TEMPLATE")"
@@ -406,6 +457,7 @@ case "$MODE" in off) SPEC_TXT=off ;; dflash) SPEC_TXT="DFlash2 draft 7 ($(basena
 echo "spec   $SPEC_TXT; thinking $THINK; effort $EFFORT; read $GGML_ESCHA_PREFILL"
 [ -n "$DRAFT_NOTE" ] && echo "$DRAFT_NOTE"
 [ -n "${RS_NOTE:-}" ] && echo "$RS_NOTE"
+[ -n "$RULES_LINE" ] && echo "$RULES_LINE"
 if [ "$VISION" = off ]; then echo "vision off"; else echo "vision $VISION ($(basename "$MMPROJ")), up to $IMG_MAX tokens per image"; fi
 if [ $DRY = 1 ]; then echo "args   ${ARGS[*]}"; exit 0; fi
 
@@ -421,6 +473,7 @@ if [ $USE_LAYER = 1 ]; then
   BONSAI_SLOT_SAVE_PATH="$SLOT_DIR" BONSAI_SLOT_CACHE_GB="$(pick SLOT_CACHE_GB 20)" BONSAI_SLOT_CACHE_AFTER=1 BONSAI_LAYER_KEY="$LAYER_KEY" \
     setsid nohup "$PY" "$ROOT/layer/bonsai_layer.py" --host "$LISTEN" --port "$PORT" --upstream "http://127.0.0.1:$SERVER_PORT" \
       --no-interpreter --no-cards --no-lint --no-example-check --no-finish-note --no-input-file --no-strip-stray-tags \
+      ${RULES_ARGS[@]+"${RULES_ARGS[@]}"} \
       > "$LAYER_LOG.out" 2> "$LAYER_LOG" < /dev/null &
   LP=$!
   echo "$LP" > "$LOGS/layer-$PORT.pid"

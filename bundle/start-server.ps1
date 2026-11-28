@@ -1,8 +1,9 @@
 # Kintsugi-27B on one 12 GB NVIDIA card (RTX 20 / 30 / 40 / 50, H100): 262,144-token window, tiered K/V cache, MTP + lookup drafting.
 #
-#   powershell -ExecutionPolicy Bypass -File start-server.ps1 [-Port 8080] [-Effort medium] [-Wait] [-DryRun]
+#   powershell -ExecutionPolicy Bypass -File start-server.ps1 [-Port 8080] [-Effort medium] [-ToolRules on|off] [-Wait] [-DryRun]
 #
 #   -Effort   the default reasoning effort: medium (default) | xhigh | low (the same as KINTSUGI_EFFORT; -Effort wins)
+#   -ToolRules  on | off (the same as KINTSUGI_TOOL_RULES; -ToolRules wins)
 #   -Wait     wait until the server answers, send one warm-up request, print the VRAM in use, then return
 #   -DryRun   print the settings and the server command line, start nothing
 #
@@ -33,6 +34,10 @@
 #                          then set KINTSUGI_KEY_FILE too, or anyone on the network can use your GPU)
 #   KINTSUGI_KEY_FILE      API key file; with it, clients must send "Authorization: Bearer <key>"
 #   KINTSUGI_LAYER         1 (default) = saved conversations through the layer (needs Python); 0 = plain server
+#   KINTSUGI_TOOL_RULES    off (default) | on: the layer adds three short rules (layer\tool-rules.txt) to the system
+#                          message of each request that carries tools (agents): call only the listed tools, ask the
+#                          user to do a step that no listed tool can do, hand over only when the allowed steps are
+#                          used up. Requests without tools do not change. Needs the layer (KINTSUGI_LAYER=1)
 #   KINTSUGI_SLOT_SAVE_PATH  folder of the saved conversations (default slots\ in this folder)
 #   KINTSUGI_SLOT_CACHE_GB   size limit of that folder in GB (default 20; the oldest files are removed past it)
 #   KINTSUGI_CACHE_RAM     MiB of system RAM for the server's prompt cache (default 4096; 0 = off)
@@ -46,7 +51,7 @@
 #   KINTSUGI_CHAT_TEMPLATE chat template file (default templates\kintsugi.jinja: the model's template, except that a
 #                          system message after the first turn, as Claude Code sends, is accepted); "model" = the
 #                          template inside the model file; any other value = the path of your own template
-param([int]$Port = 8080, [string]$Effort = '', [switch]$Wait, [switch]$DryRun)
+param([int]$Port = 8080, [string]$Effort = '', [string]$ToolRules = '', [switch]$Wait, [switch]$DryRun)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 function Pick($name, $default) {
@@ -117,6 +122,12 @@ $Think = Pick 'THINK' 'medium'
 if (-not $Effort) { $Effort = Pick 'EFFORT' 'medium' }
 $Effort = $Effort.Trim().ToLower()
 if ($Effort -notin @('medium', 'xhigh', 'low')) { throw "KINTSUGI_EFFORT must be medium, xhigh or low (got '$Effort')" }
+# Tool rules (layer\tool-rules.txt): the default of this release.
+$ToolRulesDefault = 'off'
+if (-not $ToolRules) { $ToolRules = Pick 'TOOL_RULES' $ToolRulesDefault }
+$ToolRules = "$ToolRules".Trim().ToLower()
+if ($ToolRules -eq '1') { $ToolRules = 'on' } elseif ($ToolRules -eq '0') { $ToolRules = 'off' }
+if ($ToolRules -notin @('on', 'off')) { throw "KINTSUGI_TOOL_RULES (or -ToolRules) must be on or off (got '$ToolRules')" }
 if (-not (Test-Path $Model)) {
     Write-Host "Kintsugi-27B: model file not found: $Model"
     Write-Host "  Download Kintsugi-27B-12G.gguf from https://huggingface.co/CaryPalmer/Kintsugi-27B"
@@ -396,8 +407,10 @@ function Test-MtpRetry($why) {
     }
     # ---- More than one slot (-np N or --parallel N in KINTSUGI_EXTRA): the VRAM of the recurrent state ---------------
     # One slot (the default) keeps one copy of the recurrent state (about 150 MiB) and the fast rollback. With N slots
-    # and drafting, the engine keeps 1 + D copies for each slot (D = the draft size: 7 for DFlash2, 3 for MTP), so that
-    # it can roll back rejected draft tokens: about 150 MiB x (1 + D) x N. (Up to v1.2.1 a rollback with 3 or more slots
+    # and drafting, the engine keeps 1 + D copies for each slot (D = the draft size: 7 for DFlash2, 3 for MTP: also 3
+    # for KINTSUGI_DRAFT=1 or 2), so that it can roll back rejected draft tokens: about 199 MiB for each copy (measured
+    # with MTP, v1.2.3: 199 x 4 x N - 245 MiB more than one slot), and with MTP the draft context grows with the slots
+    # (min(window, 20,736 x N) tokens, about 2 KiB each above 32,768). (Up to v1.2.1 a rollback with 3 or more slots
     # could read the copies of another slot, and an answer broke off into unrelated text: found by the NetSphere lab,
     # 2026-11-27. v1.2.2 fixes it; LLAMA_RS_MULTI_SEQ_GUARD=1 turns drafting off with more than one slot, as a safety net.)
     $Slots = 1
@@ -405,15 +418,22 @@ function Test-MtpRetry($why) {
     for ($i = 0; $i + 1 -lt $SlotArgs.Count; $i++) {
         if ($SlotArgs[$i] -in @('-np', '--parallel') -and $SlotArgs[$i + 1] -match '^\d+$') { $Slots = [int]$SlotArgs[$i + 1] }
     }
+    function RsMiB($n, $m) {   # VRAM (MiB) of the state copies and the MTP draft context, more than one slot takes
+        if ($n -le 1) { return 0 }
+        $k = if ($m -eq 'dflash') { 8 } elseif ($m -eq 'mtp') { 1 + [math]::Max(3, $MtpDraft) } else { 1 }
+        $r = if ($k -eq 1) { 199 * $n - 199 } else { 199 * $k * $n - 245 }
+        if ($m -eq 'mtp') { $a = [math]::Min($Ctx, 20736 * $n); $b = [math]::Min(32768, 20736 * $n); if ($a -gt $b) { $r += [int][math]::Floor(($a - $b) * 2 / 1024) } }
+        return [int]$r
+    }
     $RsMiB = 0; $RsNote = ''
     if ($Slots -gt 1) {
         if ($env:LLAMA_RS_MULTI_SEQ_GUARD -and $env:LLAMA_RS_MULTI_SEQ_GUARD -ne '0' -and $Mode -ne 'off') {
             $Mode = 'off'; $DrafterMiB = 0
             $DraftNote = "note   $Slots slots (-np $Slots) and LLAMA_RS_MULTI_SEQ_GUARD: drafting is off."
         }
-        $RsD = if ($Mode -eq 'dflash') { 7 } elseif ($Mode -eq 'mtp') { $MtpDraft } else { 0 }
-        $RsMiB = 150 * (1 + $RsD) * $Slots - 150
-        $RsNote = "note   $Slots slots (-np $Slots): the recurrent state takes about $(150 * (1 + $RsD) * $Slots) MiB of VRAM ($(1 + $RsD) x 150 MiB for each slot)."
+        $RsK = if ($Mode -eq 'dflash') { 8 } elseif ($Mode -eq 'mtp') { 1 + [math]::Max(3, $MtpDraft) } else { 1 }
+        $RsMiB = RsMiB $Slots $Mode
+        $RsNote = "note   $Slots slots (-np $Slots): the recurrent state copies$(if ($Mode -eq 'mtp') { ' and the MTP draft context' }) take about $RsMiB MiB more VRAM than one slot ($RsK $(if ($RsK -eq 1) { 'copy' } else { 'copies' }) of the state, about 199 MiB each, for each slot)."
     }
     $ImgMax = [int](Pick 'IMAGE_MAX_TOKENS' 2048)
     # Measured for the 629,247,008-byte Q8_0 projector at a 2048-token cap; another file moves it by the difference.
@@ -577,6 +597,20 @@ function Test-MtpRetry($why) {
             }
         }
     }
+    # ---- Tool rules: the layer adds layer\tool-rules.txt to the system message of requests that carry tools.
+    [string[]]$RulesFlags = @(); $RulesLine = ''
+    if ($ToolRules -eq 'on') {
+        $RulesFile = Join-Path $Root 'layer\tool-rules.txt'
+        if (-not $UseLayer) {
+            $RulesLine = 'note   tool rules are off: they need the layer (KINTSUGI_LAYER=1 and Python 3.10+)'
+        } elseif (-not (Test-Path -LiteralPath $RulesFile)) {
+            Write-Host "tool rules file not found: $RulesFile (unzip the bundle again, or set KINTSUGI_TOOL_RULES=off)"; exit 1
+        } else {
+            $RulesFlags = @('--system-note', ('"' + $RulesFile + '"'))
+            $RulesSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $RulesFile).Hash.ToLower().Substring(0, 16)
+            $RulesLine = "rules  tool rules on: the layer adds layer\tool-rules.txt (sha256 $RulesSha) to the system message of requests with tools; KINTSUGI_TOOL_RULES=off turns them off"
+        }
+    }
     $ServerPort = $Port
     $SlotDir = $null
     if ($UseLayer) {
@@ -609,8 +643,25 @@ function Test-MtpRetry($why) {
     Write-Host "Kintsugi-27B"
     Write-Host "model  $(Split-Path $Model -Leaf)"
     Write-Host "listen $ListenHost`:$Port$(if ($UseLayer) { " (layer; llama-server on 127.0.0.1:$ServerPort)" })$(if ($KeyFile) { ", API key on" })"
-    if ($Slots -gt 1 -and ($Fixed + $Growth + $Margin + 600) -gt $Ceiling) {
-        Write-Host "WARN   $Slots slots with this drafting need about $Fixed MiB of VRAM before any K/V cell; the limit on this card is $Ceiling MiB. The load can fail with `"out of memory`". Use fewer slots, or KINTSUGI_DRAFT=mtp (fewer state copies) or KINTSUGI_DRAFT=off."
+    if ($Slots -gt 1) {
+        # VRAM with the fewest K/V cells in VRAM (3,328), the growth and the margin
+        function NeedAt($n, $m, $ctx) {
+            $f = 9473 + $HeadMiB - $Head2MiB + $VisionMiB + (RsMiB $n $m); $g = 222
+            if ($m -eq 'dflash') { $f += $DrafterMiB; $g += 128 }
+            if ($Vision -eq 'gpu') { $g += 512 }
+            return [int]($f + $g + $Margin + [math]::Floor((3328 * $Cell * 15 / 16 + $ctx * $Cell / 16) / 1MB))
+        }
+        $Lim = [math]::Min($TotalMiB, $Ceiling) - $UsedMiB
+        $Need = NeedAt $Slots $Mode $Ctx
+        if ($Need -gt $Lim) {
+            $MaxN = 1
+            for ($k = $Slots - 1; $k -ge 2; $k--) { if ((NeedAt $k $Mode $Ctx) -le $Lim) { $MaxN = $k; break } }
+            $Adv = "-np $MaxN"
+            if ($Mode -eq 'mtp' -and $Ctx -gt 32768 -and (NeedAt $Slots 'mtp' 32768) -le $Lim) { $Adv += ', or KINTSUGI_CTX=32768 (window 32,768)' }
+            if ($Mode -eq 'dflash' -and (NeedAt $Slots 'mtp' $Ctx) -le $Lim) { $Adv += ', or KINTSUGI_DRAFT=mtp' }
+            if ((NeedAt $Slots 'off' $Ctx) -le $Lim) { $Adv += ', or KINTSUGI_DRAFT=off (no drafting)' }
+            Write-Host "WARN   $Slots slots with this drafting do not fit this card: they need about $Need MiB with the fewest K/V cells in VRAM (3,328) and the margin; the limit is $Lim MiB. The load can fail with `"out of memory`" or spill to system RAM (slow). Use $Adv."
+        }
     }
     Write-Host "kv     $Kv, tiered: cells 0..$Cells in VRAM, $Cells..$Ctx in system RAM (free $($TotalMiB - $UsedMiB) MiB, reserved $ReservedMiB, ceiling $Ceiling, fixed $Fixed, growth $Growth, margin $Margin ($MarginWhy))"
     Write-Host "template $(if ($Template -eq 'model') { 'the model file''s own' } else { $Template })"
@@ -618,6 +669,7 @@ function Test-MtpRetry($why) {
     Write-Host "spec   $(if ($Mode -eq 'off') { 'off' } elseif ($Mode -eq 'dflash') { "DFlash2 draft 7 ($(Split-Path $Drafter -Leaf))" } else { "MTP draft $Draft + lookup" }); thinking $Think; effort $Effort; read $($env:GGML_ESCHA_PREFILL)"
     if ($DraftNote) { Write-Host $DraftNote }
     if ($RsNote) { Write-Host $RsNote }
+    if ($RulesLine) { Write-Host $RulesLine }
     Write-Host "vision $(if ($Vision -eq 'off') { 'off' } else { "$Vision ($(Split-Path $Mmproj -Leaf)), up to $ImgMax tokens per image" })"
     if ($DryRun) { Write-Host ("args   " + ($SrvArgs -join ' ')); exit 0 }
 
@@ -637,7 +689,7 @@ function Test-MtpRetry($why) {
         [string[]]$LayerFlags = @('--no-interpreter', '--no-cards', '--no-lint', '--no-example-check', '--no-finish-note', '--no-input-file', '--no-strip-stray-tags')
         $lp = Start-Process python -PassThru -WindowStyle Hidden -RedirectStandardOutput ($layerLog + '.out') -RedirectStandardError $layerLog `
             -ArgumentList (@(('"' + (Join-Path $Root 'layer\bonsai_layer.py') + '"'), '--host', $ListenHost, '--port', "$Port",
-                             '--upstream', "http://127.0.0.1:$ServerPort") + $LayerFlags)
+                             '--upstream', "http://127.0.0.1:$ServerPort") + $LayerFlags + $RulesFlags)
         Remove-Item Env:BONSAI_LAYER_KEY, Env:BONSAI_SLOT_SAVE_PATH, Env:BONSAI_SLOT_CACHE_GB, Env:BONSAI_SLOT_CACHE_AFTER -ErrorAction SilentlyContinue
         Write-Host "layer  pid $($lp.Id)   log $layerLog   clients use :$Port; saved conversations in $SlotDir"
     }
