@@ -71,7 +71,7 @@ and M1 to M4 are not. Guide: [mac/README.md](mac/README.md).
 - **CPU:** AVX2 (Intel Haswell 2013 / AMD Zen or newer), or AVX + F16C (for example Intel Ivy Bridge 2012) with the
   second CPU library that the launchers pick by themselves (v1.2.1, #21). The GPU does nearly all of the work.
 - **Apple Silicon Macs:** see [mac/](mac/README.md). **AMD (ROCm / HIP):** release candidate
-  [amd-rc1](https://github.com/professorpalmer/Kintsugi-27B/releases/tag/amd-rc1) (Windows and Linux, RDNA3 and RDNA4);
+  [amd-rc3](https://github.com/professorpalmer/Kintsugi-27B/releases/tag/amd-rc3) (Windows and Linux, RDNA3 and RDNA4);
   test reports are welcome. **Intel GPUs:** not yet.
 - The file needs our engine (a llama.cpp fork, in every bundle). Stock llama.cpp, Ollama and LM Studio cannot load it.
 

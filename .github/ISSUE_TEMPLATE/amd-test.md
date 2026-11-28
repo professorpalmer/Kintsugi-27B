@@ -1,6 +1,6 @@
 ---
 name: AMD test result
-about: Results of an AMD test build (pre-release amd-test-5, or an earlier amd-test) on your Radeon card
+about: Results of an AMD build (the newest amd-rc pre-release, or an earlier one) on your Radeon card
 title: "AMD test: <your card> on <Windows or your Linux>"
 labels: amd-test
 ---
