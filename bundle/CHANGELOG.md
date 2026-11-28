@@ -16,6 +16,9 @@ the same for every version below: when a new bundle comes out, download only the
   without tools (a chat, a code agent that writes code blocks) go to the model unchanged. The rules need the layer
   (`KINTSUGI_LAYER=1`, the default); with the layer off the launcher prints one note. With the rules on the launcher
   prints one `rules` line. With the rules off, the launcher output and command lines are the same as v1.2.2.
+  Turn them on for an agent that talks with a user who can do steps (our tau3-bench telecom runs at
+  `KINTSUGI_EFFORT=xhigh`: held-out 50 / 56 with the rules, 37 / 56 without); keep them off for an autonomous agent
+  with no user (our BFCL multi-turn base run: 151 / 200 without, 140 / 200 with the rules).
 - **VRAM plan with 2 to 4 slots and drafting:** the plan counted each copy of the recurrent state as 150 MiB; measured,
   it is about 199 MiB, and with MTP the engine keeps 4 copies per slot for any draft size up to 3. The MTP draft context
   (min(window, 20,736 x N) tokens, about 2 KiB each) is now counted too. At 4 slots with MTP the old plan was about
