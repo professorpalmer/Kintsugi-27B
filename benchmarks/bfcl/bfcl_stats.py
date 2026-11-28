@@ -1,7 +1,8 @@
 """BFCL v3 multi-turn: Kintsugi-27B against Qwen3.8-27B BF16, from the per-entry results in this folder.
     python bfcl_stats.py
-Needs Python 3 and numpy. Reads kintsugi-27b.csv, kintsugi-27b-repeat.csv and qwen3.8-27b-bf16.csv (columns id, pass;
-1 = the official `bfcl evaluate` passed the entry).
+Needs Python 3 and numpy. Reads kintsugi-27b-samesetup.csv (Kintsugi-27B in the BF16 reference setup), kintsugi-27b.csv
+(release setup), kintsugi-27b-repeat.csv and qwen3.8-27b-bf16.csv (columns id, pass; 1 = the official `bfcl evaluate`
+passed the entry).
 
 Method: the 4 entries of one scenario (base, missing function, missing parameter and long context with the same index)
 are paired. For each scenario s, d_s = the sum over its 4 entries of (pass_A - pass_B); D = the sum of d_s.
@@ -61,5 +62,8 @@ def compare(name_a, A, name_b, B):
 
 if __name__ == "__main__":
     K, R, B = load("kintsugi-27b.csv"), load("kintsugi-27b-repeat.csv"), load("qwen3.8-27b-bf16.csv")
-    compare("Kintsugi-27B", K, "Qwen3.8-27B BF16", B)
-    compare("Kintsugi-27B repeat", R, "Kintsugi-27B", K)
+    SS = load("kintsugi-27b-samesetup.csv")
+    compare("Kintsugi-27B (BF16 setup)", SS, "Qwen3.8-27B BF16", B)
+    compare("Kintsugi-27B (BF16 setup)", SS, "Kintsugi-27B (release setup)", K)
+    compare("Kintsugi-27B (release setup)", K, "Qwen3.8-27B BF16", B)
+    compare("Kintsugi-27B repeat", R, "Kintsugi-27B (release setup)", K)

@@ -15,18 +15,22 @@ Labs, and the **EXL3 trellis codec** by turboderp (exllamav3, after QTIP). Full 
 
 ## Results
 
-| Test | Kintsugi-27B | Note |
-|---|---|---|
-| AppWorld agent tasks (fresh seeds 102 + 103) | **294 / 336** | BF16: 293. Level (p = 1.0). |
-| BFCL v3 multi-turn tool use | **505 / 800** | BF16: 461. Higher in all 4 categories. One run each; setup differs ([details](benchmarks/bfcl/README.md)). |
-| System-prompt rules after up to 237k tokens of its own agent trace | **5 / 5 kept, no decay** | Not worse than BF16. The test sees only large gaps ([study](research/persistence-at-depth/README.md)). |
-| HumanEval (medium thinking) | **161 / 164** | |
-| Recall at 245k tokens | **24 / 24 needles, 20 / 20 code copies** | |
-| Fidelity to BF16 (public golden set) | **top-1 90.8 %, mean KL 0.058** | Perplexity ratio 1.035. |
-| Decode, RTX 4070, at 64k / 117k / 200k / 245k | **67 / 59 / 49 / 31 tok/s** | First read of 245k: 589 tok/s (414 s). About 11.6 GB VRAM, no spill. |
-| Restore a saved 245k-token chat | **2.8 s** | |
-| Claude Code, Codex, Pi, OpenCode | **5 / 6 tasks each** | [Settings](harnesses/README.md). |
-| Images (optional projector) | **19 / 20** | The same as stock llama.cpp. |
+| Test | Kintsugi-27B | Held-out? | Note |
+|---|---|---|---|
+| AppWorld agent tasks (fresh seeds 102 + 103) | **294 / 336** | Fresh seeds. The 168 tasks were used in development with seeds 100 + 101. | Our weights in BF16's own setup: 295, BF16 293 (p = 0.88): **level**. As shipped (RTX 4070): 294. |
+| BFCL v3 multi-turn tool use | **507 / 800** in BF16's own setup | The first run (505, release setup) came after the file was frozen. The same-setup run is a second look at the same entries, with its words written before it ran. | BF16: 461. **Above BF16 in the same setup** (+46, p = 0.0006, 95 % +21 to +71). Release setup: 505; no setup effect shown ([details](benchmarks/bfcl/README.md)). |
+| System-prompt rules after up to 237k tokens of its own agent trace | **5 / 5 kept, no decay** | Yes | BF16 on the same inputs (A100, f16 K/V): no gap shown. The test sees only large gaps ([study](research/persistence-at-depth/README.md)). |
+| HumanEval (medium thinking) | **161 / 164** | No: a release gate (>= 158) for every map | |
+| Recall at 245k tokens | **24 / 24 needles, 20 / 20 code copies** | No: the gate set for every map | A tester's own needles: all correct at 117k, 245k and 258k ([#15](https://github.com/professorpalmer/Kintsugi-27B/issues/15)). |
+| Fidelity to BF16 (public golden set, first half) | **top-1 90.8 %, mean KL 0.058** | No: our fits and the head were chosen on this half | Perplexity ratio 1.035. |
+| Decode, RTX 4070, at 64k / 117k / 200k / 245k | **67 / 59 / 49 / 31 tok/s** | (speed) | First read of 245k: 589 tok/s (414 s). About 11.6 GB VRAM, no spill. |
+| Restore a saved 245k-token chat | **2.8 s** | (speed) | |
+| Claude Code, Codex, Pi, OpenCode | **5 / 6 tasks each** | No: these tasks found and checked the template fix | [Settings](harnesses/README.md). |
+| Images (optional projector) | **19 / 20** | No: the gate set of the image feature | Stock llama.cpp with Qwen's Q8_0 file and the same projector: 19 / 20. |
+
+**Held-out?** tells you if a set was used to choose anything (a map, a fit, a setting). "Yes": never used in
+development. "Fresh seeds": the tasks were used in development, these seeds were not. "No": a development or gate set.
+It shows that the file works; it does not show that the result carries over to new tasks.
 
 BF16 = full-precision Qwen3.8-27B. Decode: launcher defaults (MTP + lookup), thinking off, 400 tokens, mean of three
 prompts, a fresh server for each depth. Every test and setting: [benchmarks/README.md](benchmarks/README.md).
@@ -36,6 +40,23 @@ prompts, a fresh server for each depth. Every test and setting: [benchmarks/READ
 31.6 / 25.6 / 16.8 tok/s (41.5 short). First read of 245k: 265 tok/s (922 s). HumanEval 161, 160 and 161 / 164 in three
 runs. His own needles and code copies: all correct at 117k, 245k and 258k. That card has about half the memory
 bandwidth of the RTX 4070, so decode is about half as fast. 16 GB of system RAM was enough with other programs closed.
+
+## How we guard against overfitting
+
+The bit allocation is L0xRE-V2 by YourHighnessLA, used unchanged. We did not pick it from a list of our own maps. It
+was the starting point, and it passed our gates on its first run. We then tested more than ten maps of our own against
+it. Each one failed a gate or gave no gain, so none shipped. The gates removed our maps; they did not choose the shipped
+one ([study](research/bit-allocation/README.md)).
+
+We made one fit of each weight matrix, with fixed settings and no seed draws. We compared it with two other fits of the
+same map on KL only.
+
+We write each pass line before the run, and we publish the failures. One choice between the shipped file and our best
+map used AppWorld seeds 100 and 101, so the card shows only fresh seeds. BFCL first ran after the file was frozen. We
+then ran the same file in BF16's exact setup, with the words for the result written before the run: 507 against 461,
+above BF16 in the same setup ([details](benchmarks/bfcl/README.md)).
+
+Other labs and independent testers review the work as it goes on.
 
 ## Quick start (Windows)
 
@@ -83,8 +104,9 @@ and M1 to M4 are not. Guide: [mac/README.md](mac/README.md).
   drafter) and the rest in system RAM.
 - **DFlash2 drafter (optional, v1.1, 1.1 GB):** about 25-35 % faster decode at 4k-64k tokens and about 23 % at 117k
   (RTX 4070, shipped settings). The greedy outputs stay the same on RTX 30 / 40.
-- **Gated on tasks, not only on KL:** every candidate bit map had to pass long-context recall, long-answer and agent
-  tests. Our maps with lower KL failed them and did not ship ([study](research/bit-allocation/README.md)).
+- **Our own maps did not ship:** the shipped bit map is L0xRE-V2, used unchanged. It passed our recall, long-answer and
+  agent tests on its first run. We then tested our own maps against it (some with lower KL). Each one failed a test or
+  gave no gain, so none shipped ([study](research/bit-allocation/README.md)).
 - **Images (optional, v1.1.2):** Qwen's vision projector (a separate download) reads images in chat and in tool results.
   On a 12 GB card it runs on the CPU and costs no VRAM ([guide](bundle/README.md#images-optional-download)).
 

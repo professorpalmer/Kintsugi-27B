@@ -178,6 +178,13 @@ retrieval and HumanEval gate, and lost the agent test. The wins did not repeat o
 V3ac-h32 on both seeds, 2 to V5bc-h32), so the gap is spread over many tasks. The two seeds share their tasks, so the
 pooled p is a little optimistic; that was the rule as written.
 
+**Later checks (2026-11-22 / 23, after the release; pass lines written before each run).** Seeds 100 and 101 made this
+choice, so the -17 is a selection-seed result. On fresh seeds 104 + 105 the two files were level: V5bc-h32 296,
+V3ac-h32 292 of 336 (p = 0.68), so the loss did not repeat on test_normal. On the harder split (test_challenge, 417
+tasks, seeds 106 + 107, not used for any choice before this run) V5bc-h32 was lower: 610 against 670 of 834 (-60, 95 % interval -87 to
+-33). Source: the method paper, evidence rows E1.31 and E1.36
+([EVIDENCE.md](https://github.com/professorpalmer/kintsugi-method/blob/v1.3.0/evidence/EVIDENCE.md)).
+
 V5bc-h32 also showed a chat flag: on two long WildChat documents of p2, mean KL 1.120 against 0.698 (document 93, a
 long reasoning answer) and 1.051 against 0.337 (document 529, not English). On all 46 chat documents the change was
 +44.6 % [-6.6, +55.9] with the median equal, so by its own line it stayed. From then on, documents 93 and 529 were a
@@ -224,6 +231,9 @@ repeats exactly for one seed and one host type.
 
 1. **KL rank is not task rank.** Lower KL gave a worse agent score (V5bc-h32: -7.0 % KL, -17 AppWorld task-runs) and
    lost recall (V3s2: -9.3 % KL, G2 fail). Better KL classes for tools and agentic did not predict AppWorld either.
+   The -17 was on seeds 100 + 101, the seeds that made the choice. On fresh seeds 104 + 105 the two files were level
+   (296 against 292, p = 0.68). On the harder split (test_challenge, seeds 106 + 107) V5bc-h32 was lower (-60 of 834,
+   95 % interval -87 to -33). See "Later checks" in section 4 and the paper (E1.31, E1.36).
 2. **A proxy loss is a worse guide than KL.** The proxy-loss map (V3b) was 36.7 % worse in KL at the same size.
 3. **KL or NLL by depth band does not stand in for retrieval.** Retrieval needs its own gate.
 4. **Recall probes need hard items.** Easy items (high margins on the reference) cannot see a recall loss. Margins on
