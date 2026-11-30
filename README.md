@@ -17,7 +17,7 @@ Labs, and the **EXL3 trellis codec** by turboderp (exllamav3, after QTIP). Full 
 
 | Test | Kintsugi-27B | Held-out? | Note |
 |---|---|---|---|
-| AppWorld agent tasks (fresh seeds 102 + 103) | **294 / 336** | Fresh seeds. The 168 tasks were used in development with seeds 100 + 101. | Our weights in BF16's own setup: 295, BF16 293 (p = 0.88): **level**. As shipped (RTX 4070): 294. |
+| AppWorld agent tasks (fresh seeds 102 + 103) | **294 / 336** | Fresh seeds | Our weights in BF16's own setup: 295, BF16 293 (p = 0.88): **level**. As shipped (RTX 4070): 294. |
 | BFCL v3 multi-turn tool use | **507 / 800** in BF16's own setup | The first run (505, release setup) came after the file was frozen. The same-setup run is a second look at the same entries, with its words written before it ran. | BF16: 461. **Above BF16 in the same setup** (+46, p = 0.0006, 95 % +21 to +71). Release setup: 505; no setup effect shown ([details](benchmarks/bfcl/README.md)). |
 | System-prompt rules after up to 237k tokens of its own agent trace | **5 / 5 kept, no decay** | Yes | BF16 on the same inputs (A100, f16 K/V): no gap shown. The test sees only large gaps ([study](research/persistence-at-depth/README.md)). |
 | HumanEval (medium thinking) | **161 / 164** | No: a release gate (>= 158) for every map | |
@@ -29,7 +29,8 @@ Labs, and the **EXL3 trellis codec** by turboderp (exllamav3, after QTIP). Full 
 | Images (optional projector) | **19 / 20** | No: the gate set of the image feature | Stock llama.cpp with Qwen's Q8_0 file and the same projector: 19 / 20. |
 
 **Held-out?** tells you if a set was used to choose anything (a map, a fit, a setting). "Yes": never used in
-development. "Fresh seeds": the tasks were used in development, these seeds were not. "No": a development or gate set.
+development. "Fresh seeds": no choice used these seeds. An earlier test of our own bit maps against this file used the
+same tasks with seeds 100 + 101 (see below). "No": a development or gate set.
 It shows that the file works; it does not show that the result carries over to new tasks.
 
 BF16 = full-precision Qwen3.8-27B. Decode: launcher defaults (MTP + lookup), thinking off, 400 tokens, mean of three
