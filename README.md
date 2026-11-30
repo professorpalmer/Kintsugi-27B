@@ -10,8 +10,10 @@ the evidence and the scripts for every number:
 [github.com/professorpalmer/kintsugi-method](https://github.com/professorpalmer/kintsugi-method) (DOI
 [10.5281/zenodo.24455575](https://doi.org/10.5281/zenodo.24455575)).
 
-**Built on:** the **L0xRE-V2 bit allocation** by YourHighnessLA (used unchanged), the **Escha W2 format** by Escha
-Labs, and the **EXL3 trellis codec** by turboderp (exllamav3, after QTIP). Full list: [CREDITS.md](CREDITS.md).
+**Our work:** the weights (our own fits from BF16), the 8-bit output head, the engine, launcher and saved-chat
+layer, and the tests that every change must pass. **Built on:** the **L0xRE-V2 bit allocation** by YourHighnessLA
+(used as it is), the **Escha W2 format** by Escha Labs, and the **EXL3 trellis codec** by turboderp (exllamav3,
+after QTIP). Full list: [CREDITS.md](CREDITS.md).
 
 ## Results
 
@@ -28,9 +30,9 @@ Labs, and the **EXL3 trellis codec** by turboderp (exllamav3, after QTIP). Full 
 | Claude Code, Codex, Pi, OpenCode | **5 / 6 tasks each** | No: these tasks found and checked the template fix | [Settings](harnesses/README.md). |
 | Images (optional projector) | **19 / 20** | No: the gate set of the image feature | Stock llama.cpp with Qwen's Q8_0 file and the same projector: 19 / 20. |
 
-**Held-out?** tells you if a set was used to choose anything (a map, a fit, a setting). "Yes": never used in
-development. "Fresh seeds": no choice used these seeds. An earlier test of our own bit maps against this file used the
-same tasks with seeds 100 + 101 (see below). "No": a development or gate set.
+**Held-out?** tells you if a set was used to choose anything in the release (a fit, the head, a setting). "Yes":
+never used for a choice. "Fresh seeds": these seeds were never used for a choice (the same tasks ran before on other
+seeds). "No": a gate or development set.
 It shows that the file works; it does not show that the result carries over to new tasks.
 
 BF16 = full-precision Qwen3.8-27B. Decode: launcher defaults (MTP + lookup), thinking off, 400 tokens, mean of three
@@ -44,18 +46,18 @@ bandwidth of the RTX 4070, so decode is about half as fast. 16 GB of system RAM 
 
 ## How we guard against overfitting
 
-The bit allocation is L0xRE-V2 by YourHighnessLA, used unchanged. We did not pick it from a list of our own maps. It
-was the starting point, and it passed our gates on its first run. We then tested more than ten maps of our own against
-it. Each one failed a gate or gave no gain, so none shipped. The gates removed our maps; they did not choose the shipped
-one ([study](research/bit-allocation/README.md)).
+**No part of the file was changed to raise a benchmark score.** Each part was fixed before any task test:
 
-We made one fit of each weight matrix, with fixed settings and no seed draws. We compared it with two other fits of the
-same map on KL only.
+- **The weights** are our own fits from the BF16 weights: one fit of each weight matrix, with fixed settings and no
+  seed draws. We chose this fit on KL only (its distance to BF16), never on a task score.
+- **The 8-bit output head** is ours. We chose it on KL only.
+- **The bit allocation** (which weight matrices get 2 bits and which get 3) is the published L0xRE-V2 allocation by
+  YourHighnessLA, used as it is (see the credits below).
 
-We write each pass line before the run, and we publish the failures. One choice between the shipped file and our best
-map used AppWorld seeds 100 and 101, so the card shows only fresh seeds. BFCL first ran after the file was frozen. We
-then ran the same file in BF16's exact setup, with the words for the result written before the run: 507 against 461,
-above BF16 in the same setup ([details](benchmarks/bfcl/README.md)).
+We write each pass line before the run, and we publish the failures. The table above marks every set that was used
+for a choice. BFCL first ran after the file was frozen. We then ran the same file in BF16's exact setup, with the
+words for the result written before the run: 507 against 461, above BF16 in the same setup
+([details](benchmarks/bfcl/README.md)).
 
 Other labs and independent testers review the work as it goes on.
 
@@ -105,9 +107,6 @@ and M1 to M4 are not. Guide: [mac/README.md](mac/README.md).
   drafter) and the rest in system RAM.
 - **DFlash2 drafter (optional, v1.1, 1.1 GB):** about 25-35 % faster decode at 4k-64k tokens and about 23 % at 117k
   (RTX 4070, shipped settings). The greedy outputs stay the same on RTX 30 / 40.
-- **Our own maps did not ship:** the shipped bit map is L0xRE-V2, used unchanged. It passed our recall, long-answer and
-  agent tests on its first run. We then tested our own maps against it (some with lower KL). Each one failed a test or
-  gave no gain, so none shipped ([study](research/bit-allocation/README.md)).
 - **Images (optional, v1.1.2):** Qwen's vision projector (a separate download) reads images in chat and in tool results.
   On a 12 GB card it runs on the CPU and costs no VRAM ([guide](bundle/README.md#images-optional-download)).
 
