@@ -87,7 +87,9 @@ measurements.
   never finished, the same stop on a stock llama.cpp build, and the workaround. This led to the checkpoints-off
   default of amd-rc2. Then he found the cause: the locked-memory limit (`ulimit -l` 8192 KiB), with the control as
   his normal user (only the limit raised: 8/8 at 245,000 tokens with checkpoints on), and the systemd trap (the user
-  manager's LimitMEMLOCK keeps a limits.conf line from reaching the session). This is the rule of amd-rc3.
+  manager's LimitMEMLOCK keeps a limits.conf line from reaching the session). This is the rule of amd-rc3. His
+  amd-rc3 run on the same PC confirmed it (7 PASS, 0 FAIL; 8/8 at 245,000 tokens with checkpoints on, 927 s), and
+  he found that the systemd change needs a restart, not only a new login. These runs made amd-v1.0 possible.
 - **Abdelrahman Waref ([awaref.me](https://awaref.me/))**: the first Windows RDNA3 test (RX 7900 XTX,
   amd-test-win1: KL -0.15 % against our CUDA engine, all checks PASS).
 - **Mustafa YILDIRIM ([@mustafayildirim](https://github.com/mustafayildirim))**: the first RDNA4 test (Radeon AI PRO
@@ -96,7 +98,11 @@ measurements.
   check, with KL -0.11 % against our CUDA engine.
 - **luluijn**: the first test on a PC with an AMD integrated GPU next to the card (RX 7800 XT, Windows 10, #23),
   which shows how the builds choose the device. The test with `HIP_VISIBLE_DEVICES=1` led to the automatic choice
-  of the discrete GPU in amd-rc2.
+  of the discrete GPU in amd-rc2. The amd-rc2 run on the same PC confirmed it (8 PASS, 0 FAIL, the card chosen by
+  itself, KL -0.03 % against our CUDA engine): the Windows files of amd-v1.0.
+- **user12043**: the first report from an AMD processor with Radeon 8060S graphics (gfx1151, Garuda Linux, #33).
+  The builds have no code for this chip; the report shows that the self-test then stops at step 1 with a plain
+  message.
 - **turboderp (exllamav3)**: the ROCm port of the EXL3 kernels: the emulated tensor-core fragments (`ptx_rocm.cuh`)
   and the native RDNA GEMV kernels (the one-row kernel, the multi-row core, and in amd-test-5 the "tiles" core,
   the multi-row design and the fused rotation epilogue), MIT.
