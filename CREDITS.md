@@ -25,7 +25,7 @@ Kintsugi-27B stands on a lot of other people's work. If we missed you, tell us a
 
 - **The ggml authors and every llama.cpp contributor** (ggml-org, MIT): the engine is a llama.cpp fork.
 - **Ajay9o9 (AjHomelab), llama.cpp-escha**: the Escha op for ggml (CPU and CUDA), native dense Qwen3.8-27B W2 support,
-  the tensor-core prefill, the MTP verify speed-up (MIT). Our port starts from these commits, with his authorship kept.
+  the tensor-core prefill, the MTP verify speed-up (MIT). Our port starts from these commits, with their authorship kept.
 - **spiritbuun, buun-llama-cpp**: the ggml port of the exllamav3 kernels that showed the GEMV split without a
   cooperative launch (MIT).
 - **PrismML (Pasha Khosravi, Brian / bri-prism, Pooya Khosravi)**: the llama.cpp fork our engine descends from (MIT),
@@ -90,18 +90,18 @@ measurements.
 
 ## AMD (ROCm / HIP) builds
 
-- **Lazm**: the first Linux RDNA3 test (RX 7900 XTX). He found the RDNA GEMV trap and its source line. On amd-rc1
-  he found why a long read stopped on native Linux (#11): the 20th context checkpoint, with a stack of the copy that
+- **Lazm**: the first Linux RDNA3 test (RX 7900 XTX). Lazm found the RDNA GEMV trap and its source line. On amd-rc1
+  Lazm found why a long read stopped on native Linux (#11): the 20th context checkpoint, with a stack of the copy that
   never finished, the same stop on a stock llama.cpp build, and the workaround. This led to the checkpoints-off
-  default of amd-rc2. Then he found the cause: the locked-memory limit (`ulimit -l` 8192 KiB), with the control as
-  his normal user (only the limit raised: 8/8 at 245,000 tokens with checkpoints on), and the systemd trap (the user
-  manager's LimitMEMLOCK keeps a limits.conf line from reaching the session). This is the rule of amd-rc3. His
+  default of amd-rc2. Then Lazm found the cause: the locked-memory limit (`ulimit -l` 8192 KiB), with the control as
+  a normal user (only the limit raised: 8/8 at 245,000 tokens with checkpoints on), and the systemd trap (the user
+  manager's LimitMEMLOCK keeps a limits.conf line from reaching the session). This is the rule of amd-rc3. The
   amd-rc3 run on the same PC confirmed it (7 PASS, 0 FAIL; 8/8 at 245,000 tokens with checkpoints on, 927 s), and
-  he found that the systemd change needs a restart, not only a new login. These runs made amd-v1.0 possible.
+  Lazm found that the systemd change needs a restart, not only a new login. These runs made amd-v1.0 possible.
 - **Abdelrahman Waref ([awaref.me](https://awaref.me/))**: the first Windows RDNA3 test (RX 7900 XTX,
   amd-test-win1: KL -0.15 % against our CUDA engine, all checks PASS).
 - **Mustafa YILDIRIM ([@mustafayildirim](https://github.com/mustafayildirim))**: the first RDNA4 test (Radeon AI PRO
-  R9700, Linux). His amd-test-3 run found the missing hipBLASLt library on gfx1201; amd-test-4 passed every check.
+  R9700, Linux). The amd-test-3 run found the missing hipBLASLt library on gfx1201; amd-test-4 passed every check.
 - **loadnl**: two full Windows RDNA3 runs on an RX 7900 XT (#7 and #20). The amd-test-5b run (#20) passed every
   check, with KL -0.11 % against our CUDA engine.
 - **luluijn**: the first test on a PC with an AMD integrated GPU next to the card (RX 7800 XT, Windows 10, #23),
