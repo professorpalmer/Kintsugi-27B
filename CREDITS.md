@@ -146,6 +146,10 @@ measurements.
 - **Killy (NetSphere lab)**: the voxel-pagoda prompt behind our bad-token check, and the independent test
   (2026-11-27) that found broken answers with the DFlash2 drafter and more than one request on one server (17 of
   1,164 answers at 10 requests per server, 0 with one request or with the drafter off). It led to the v1.2.2 fix (#25).
+- **HoboStank**: the Hermes Agent section of the harness guide (#41) and the
+  [hermes-local-27b](https://github.com/HoboStank/hermes-local-27b) installer it links (pinned to tag v1.0.0). The
+  plain model is the default entry; the refusal-vector entry is opt-in. Tested through Hermes on an RTX 5090: the
+  plain entry refused 61 of 64 harmful prompts, 0 of 32 harmless prompts, and gave 24 of 24 known answers.
 
 ## Citations
 
