@@ -127,6 +127,36 @@ interactive screen, use `opencode run -m kintsugi/kintsugi "your task"`.
 
 At its first start, OpenCode downloads the package `@ai-sdk/openai-compatible` from npm.
 
+## Hermes
+
+[Hermes](https://github.com/NousResearch/hermes-agent) is the agent app of Nous Research. It has a desktop app for
+Windows. [hermes-local-27b](https://github.com/HoboStank/hermes-local-27b) (by HoboStank, not part of this project)
+adds Kintsugi-27B to the model list of the Hermes desktop app. Its installer is for NVIDIA cards on Windows (driver
+580 or newer).
+
+The installer downloads this release bundle (v1.2.5) and `Kintsugi-27B-12G.gguf`, and checks the SHA-256 of each
+file. It makes the Hermes profile `local-27b` with the model "Kintsugi (local)". A Hermes plugin starts `llama-server`
+from the bundle when you send the first message. It uses the arguments of `start-server.ps1` v1.2.5 with
+`KINTSUGI_LAYER = 0` (the plain server). On cards with less than 32 GB, it sets `--kv-vram-cells` from the free VRAM
+each time the server starts, with the same calculation as `start-server.ps1`.
+
+Install (PowerShell). This line installs hermes-local-27b v1.0.0:
+
+```
+irm https://raw.githubusercontent.com/HoboStank/hermes-local-27b/v1.0.0/setup.ps1 | iex
+```
+
+Then, in Hermes: select the profile `local-27b`, then New session, then Kintsugi (local). This is the default model.
+
+The installer also adds "Kintsugi (local, uncensored)": the same server with the refusal-direction vector of
+alesha-pro. It is used only when you select it.
+
+Tested with Hermes 0.23.6, Windows 11, RTX 5090 32 GB. For 12 GB and 16 GB cards, the same card was held to the free
+VRAM of an RTX 5070 and an RTX 5080: Kintsugi started, read back a code from a 43,000-token prompt, and read a test
+image. The six tasks in [What we tested](#what-we-tested) were not run in Hermes.
+
+For problems with Hermes, please open an issue in hermes-local-27b, not here.
+
 ## If a harness does not work
 
 - Make sure that the server shows `ready` and that the harness uses port 8080.
