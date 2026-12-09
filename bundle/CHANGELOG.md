@@ -7,20 +7,22 @@ the same for every version below: when a new bundle comes out, download only the
 
 ## Unreleased
 
-- **Turing cards: drafting no longer changes the output (launchers only).** On cards with compute capability 7.5 (RTX
-  20, GTX 16, TITAN RTX, Quadro RTX, T4) the engine computes a batch of 4 or more tokens with other kernels than one
-  token. So with drafting on, the output could be different from the output with drafting off (issue #44: in our
-  test with v1.2.5, 9 of 53 answers had at least one other token, with each drafter). Now both launchers
-  (`start-server.ps1`, `start-server.sh`) set `LLAMA_SPEC_VERIFY_MAX_ROWS=3` on these cards when drafting is on: a draft
-  check batch has at most 3 tokens. They read the compute capability of each card from nvidia-smi; when nvidia-smi
-  gives no value that they can read, they set nothing. A new output line (`verify ...`) shows the limit, or your own
-  value if you set one. On all other cards nothing changes: no new line, no new setting.
+- **Turing cards: a draft check limit, so that drafting does not change the output (launchers only).** On cards with
+  compute capability 7.5 (RTX 20, GTX 16, TITAN RTX, Quadro RTX, T4) the engine computes a batch of 4 or more tokens
+  with other kernels than one token. So with drafting on, the output could be different from the output with
+  drafting off (issue #44: in our test with v1.2.5, 9 of 53 answers had at least one other token, with each
+  drafter). Now both launchers (`start-server.ps1`, `start-server.sh`) set `LLAMA_SPEC_VERIFY_MAX_ROWS=3` on these
+  cards when drafting is on: a draft check batch has at most 3 tokens. They read the compute capability of each card
+  from nvidia-smi; when nvidia-smi gives no value that they can read, they set nothing. A new output line
+  (`verify ...`) shows the limit, or your own value if you set one. On all other cards nothing changes: no new line,
+  no new setting.
 - Our test: one Quadro RTX 6000 with 24 GB, Linux, the v1.2.5 bundle with the limit set by hand, one slot, 53
   prompts, 4,444 generated tokens. With the limit, the output with drafting was equal to the output without drafting
-  (MTP + lookup and DFlash2). Time for the 53 prompts (one run each; about 6 % difference from run to run): MTP + lookup 320 s with
-  the limit, 261 s without; DFlash2 337 s with the limit, 370 s without. Not tested: a 12 GB card (the tiered K/V
-  cache), Windows. The limit needs one slot (`-np 1`, the default). To remove it, set `LLAMA_SPEC_VERIFY_MAX_ROWS=0`
-  (then the output with drafting can be different again).
+  (MTP + lookup and DFlash2). Time for the 53 prompts (one run each; about 6 % difference from run to run): MTP +
+  lookup 320 s with the limit, 261 s without; DFlash2 337 s with the limit, 370 s without. Not tested: a 12 GB card
+  (the tiered K/V cache), Windows. The limit needs one slot (`-np 1`, the default). For the v1.2.5 limit, set
+  `LLAMA_SPEC_VERIFY_MAX_ROWS=33` (then the output with drafting can be different again). `0` removes every limit,
+  also the 33-token limit of v1.2.5.
 
 ## v1.2.5 (2026-11-30)
 

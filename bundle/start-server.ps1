@@ -57,7 +57,7 @@
 #   LLAMA_SPEC_VERIFY_MAX_ROWS  tokens in one draft check batch at most. Default 3 on a Turing card (compute capability
 #                          7.5: RTX 20, GTX 16, TITAN RTX, Quadro RTX, T4) with drafting on, so that the output with
 #                          drafting is equal to the output without drafting (issue #44); not set on other cards. Your
-#                          value wins (0 = no limit)
+#                          value wins (33 = the v1.2.5 limit; 0 = no limit)
 param([int]$Port = 8080, [string]$Effort = '', [string]$ToolRules = '', [switch]$Wait, [switch]$DryRun)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -187,10 +187,12 @@ if ($Cc -match '^(\d+)\.(\d+)$') {
 }
 # Turing (compute capability 7.5, issue #44): the engine computes a batch of 4 or more tokens with other kernels than one
 # token, so drafting changes the output. A card that is 7.5 among all the cards that nvidia-smi lists (the server uses
-# them all) gets the draft check limit below. No value or an error from nvidia-smi: no limit.
+# them all) gets the draft check limit below. A 7.5 line counts also when nvidia-smi writes an error or exits with one
+# (another card can cause that); no 7.5 line: no limit.
 $CcAll = @()
 if (Pick 'TEST_CC' '') { $CcAll = @(Pick 'TEST_CC' '') } else {
-    try { $o = @(& nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>$null); if ($LASTEXITCODE -eq 0) { $CcAll = $o } } catch { $CcAll = @() }
+    $eap = $ErrorActionPreference
+    try { $ErrorActionPreference = 'Continue'; $CcAll = @(& nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>$null) } catch { $CcAll = @() } finally { $ErrorActionPreference = $eap }
 }
 $Turing = @($CcAll | Where-Object { ("$_" -replace '\s', '') -eq '7.5' }).Count -gt 0
 
@@ -695,7 +697,7 @@ function Test-MtpRetry($why) {
     Write-Host "spec   $(if ($Mode -eq 'off') { 'off' } elseif ($Mode -eq 'dflash') { "DFlash2 draft 7 ($(Split-Path $Drafter -Leaf))" } else { "MTP draft $Draft + lookup" }); thinking $Think; effort $Effort; read $($env:GGML_ESCHA_PREFILL)"
     if ($DraftNote) { Write-Host $DraftNote }
     if ($SetVerify) {
-        Write-Host "verify Turing card (compute capability 7.5): LLAMA_SPEC_VERIFY_MAX_ROWS=3, a draft check batch has at most 3 tokens, so the output with drafting is equal to the output without drafting (issue #44). To remove the limit: LLAMA_SPEC_VERIFY_MAX_ROWS=0 (see README.md)$(if ($Slots -gt 1) { ". With $Slots slots one batch can hold the tokens of more than one slot: for equal output use one slot (-np 1)" })"
+        Write-Host "verify Turing card (compute capability 7.5): LLAMA_SPEC_VERIFY_MAX_ROWS=3, a draft check batch has at most 3 tokens, so that the output with drafting is the same as without drafting (issue #44; tested on one card with one slot). The v1.2.5 limit: LLAMA_SPEC_VERIFY_MAX_ROWS=33 (see README.md)$(if ($Slots -gt 1) { ". With $Slots slots one batch can hold the tokens of more than one slot: for equal output use one slot (-np 1)" })"
     } elseif ($Turing -and $Mode -ne 'off') {
         Write-Host "verify Turing card (compute capability 7.5): LLAMA_SPEC_VERIFY_MAX_ROWS=$($env:LLAMA_SPEC_VERIFY_MAX_ROWS) (your value; with no value the launcher sets 3). With a value other than 2 or 3 the output with drafting can differ from the output without drafting (see README.md)"
     }

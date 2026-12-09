@@ -55,7 +55,7 @@
 #   LLAMA_SPEC_VERIFY_MAX_ROWS  tokens in one draft check batch at most. Default 3 on a Turing card (compute capability
 #                          7.5: RTX 20, GTX 16, TITAN RTX, Quadro RTX, T4) with drafting on, so that the output with
 #                          drafting is equal to the output without drafting (issue #44); not set on other cards. Your
-#                          value wins (0 = no limit)
+#                          value wins (33 = the v1.2.5 limit; 0 = no limit)
 #   KINTSUGI_TEST_DRIVER   replaces the driver version that nvidia-smi gives (tests)
 set -u
 # the bundle folder, resolved (readlink -f): the same path whether the script, the folder or a parent is reached
@@ -146,9 +146,10 @@ else
 fi
 # Turing (compute capability 7.5, issue #44): the engine computes a batch of 4 or more tokens with other kernels than one
 # token, so drafting changes the output. A card that is 7.5 among all the cards that nvidia-smi lists (the server uses
-# them all) gets the draft check limit below. No value or an error from nvidia-smi: no limit.
+# them all) gets the draft check limit below. A 7.5 line counts also when nvidia-smi exits with an error (another card
+# can cause that); no 7.5 line: no limit.
 CC_ALL="$(pick TEST_CC '')"
-[ -z "$CC_ALL" ] && { CC_ALL="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2> /dev/null)" || CC_ALL=""; }
+[ -z "$CC_ALL" ] && { CC_ALL="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2> /dev/null)" || true; }
 TURING=0; printf '%s\n' "$CC_ALL" | tr -d ' \t\r' | grep -q -x '7\.5' && TURING=1
 
 # ---- CPU (issue #21): bin/libggml-cpu.so.0 is built for AVX2 + FMA + BMI2 + F16C (Intel Haswell 2013 / AMD Zen 2017 or
@@ -480,7 +481,7 @@ case "$MODE" in off) SPEC_TXT=off ;; dflash) SPEC_TXT="DFlash2 draft 7 ($(basena
 echo "spec   $SPEC_TXT; thinking $THINK; effort $EFFORT; read $GGML_ESCHA_PREFILL"
 [ -n "$DRAFT_NOTE" ] && echo "$DRAFT_NOTE"
 if [ $SET_VERIFY = 1 ]; then
-  echo "verify Turing card (compute capability 7.5): LLAMA_SPEC_VERIFY_MAX_ROWS=3, a draft check batch has at most 3 tokens, so the output with drafting is equal to the output without drafting (issue #44). To remove the limit: LLAMA_SPEC_VERIFY_MAX_ROWS=0 (see README.md)$([ "$SLOTS" -gt 1 ] && echo ". With $SLOTS slots one batch can hold the tokens of more than one slot: for equal output use one slot (-np 1)")"
+  echo "verify Turing card (compute capability 7.5): LLAMA_SPEC_VERIFY_MAX_ROWS=3, a draft check batch has at most 3 tokens, so that the output with drafting is the same as without drafting (issue #44; tested on one card with one slot). The v1.2.5 limit: LLAMA_SPEC_VERIFY_MAX_ROWS=33 (see README.md)$([ "$SLOTS" -gt 1 ] && echo ". With $SLOTS slots one batch can hold the tokens of more than one slot: for equal output use one slot (-np 1)")"
 elif [ $TURING = 1 ] && [ "$MODE" != off ]; then
   echo "verify Turing card (compute capability 7.5): LLAMA_SPEC_VERIFY_MAX_ROWS=$LLAMA_SPEC_VERIFY_MAX_ROWS (your value; with no value the launcher sets 3). With a value other than 2 or 3 the output with drafting can differ from the output without drafting (see README.md)"
 fi
