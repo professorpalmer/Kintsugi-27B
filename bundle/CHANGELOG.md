@@ -16,13 +16,20 @@ the same for every version below: when a new bundle comes out, download only the
   from nvidia-smi; when nvidia-smi gives no value that they can read, they set nothing. A new output line
   (`verify ...`) shows the limit, or your own value if you set one. On all other cards nothing changes: no new line,
   no new setting.
-- Our test: one Quadro RTX 6000 with 24 GB, Linux, the v1.2.5 bundle with the limit set by hand, one slot, 53
-  prompts, 4,444 generated tokens. With the limit, the output with drafting was equal to the output without drafting
-  (MTP + lookup and DFlash2). Time for the 53 prompts (one run each; about 6 % difference from run to run): MTP +
-  lookup 320 s with the limit, 261 s without; DFlash2 337 s with the limit, 370 s without. Not tested: a 12 GB card
-  (the tiered K/V cache), Windows. The limit needs one slot (`-np 1`, the default). For the v1.2.5 limit, set
-  `LLAMA_SPEC_VERIFY_MAX_ROWS=33` (then the output with drafting can be different again). `0` removes every limit,
-  also the 33-token limit of v1.2.5.
+- Our tests: two machines with a Quadro RTX 6000 (compute capability 7.5, 24 GB), Linux, the v1.2.5 bundle, one
+  slot, 53 prompts, 4,444 generated tokens, one run for each case: the v1.2.5 launcher with the limit set by hand,
+  and the new Linux launcher (with no value set by hand, it set the limit). Each draft check batch had at most 3
+  tokens, and all generated tokens were equal to the output with drafting off (MTP + lookup and DFlash2). A value of
+  33 set by hand was kept. Not tested: Windows on a Turing card, a 12 GB card (the tiered K/V cache), more than one
+  slot. The limit needs one slot (`-np 1`, the default).
+- With the limit, the output with drafting off is the same as in v1.2.5, and the output with drafting is equal to
+  it. So on these cards the default output (drafting on) can be different from the v1.2.5 default output (in our
+  first test, 9 of 53 answers had at least one other token).
+- Speed (time for the 53 prompts, one run each): MTP + lookup 320 s / 444 s with the limit (machine 1 / machine 2),
+  261 s / 311 s with the v1.2.5 limit; DFlash2 337 s / 420 s with the limit, 370 s with the v1.2.5 limit (machine 1).
+  Two drafting-off runs were 6 % apart on machine 1 and 19 % apart on machine 2, so differences of less than about
+  20 % can be run-to-run differences. For the v1.2.5 limit, set `LLAMA_SPEC_VERIFY_MAX_ROWS=33` (then the output
+  with drafting can be different again). `0` removes every limit, also the 33-token limit of v1.2.5.
 
 ## v1.2.5 (2026-11-30)
 

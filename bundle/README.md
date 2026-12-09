@@ -188,13 +188,23 @@ How the answers felt (long-document answers, chat after a restart, code, tools):
   cards the launcher sets `LLAMA_SPEC_VERIFY_MAX_ROWS=3` when drafting is on: a draft check batch then has at most 3
   tokens (the `verify` line of the launcher output says so). On other cards the launcher does not set it. On RTX 30 /
   40 cards, drafting is bit-identical to one-token decoding (as in earlier releases).
-  - Our test: with the limit, the output with drafting was equal to the output without drafting, with MTP + lookup and
-    with DFlash2 (one Quadro RTX 6000 with 24 GB, the v1.2.5 Linux bundle with the limit set by hand, one slot, 53
-    prompts, 4,444 generated tokens). We did not test a 12 GB card (the tiered K/V cache) or Windows.
+  - Our tests: two machines with a Quadro RTX 6000 (compute capability 7.5, 24 GB), Linux, the v1.2.5 bundle, one
+    slot, 53 prompts, 4,444 generated tokens, one run for each case. Machine 1: the v1.2.5 launcher with the limit set
+    by hand. Machine 2: the new Linux launcher; with no value set by hand, it set the limit. On both machines, each
+    draft check batch had at most 3 tokens, and all generated tokens were equal to the output with drafting off, with
+    MTP + lookup and with DFlash2. A value of 33 set by hand was kept. Not tested: Windows on a Turing card, a 12 GB
+    card (the tiered K/V cache), more than one slot.
+  - With the limit, the output with drafting off is the same as in v1.2.5, and the output with drafting is equal to it.
+    So on these cards the default output (drafting on) can be different from the v1.2.5 default output (in our first
+    test, 9 of 53 answers had at least one other token). The new default output is the output that v1.2.5 gives with
+    drafting off.
   - The limit needs one slot (`-np 1`, the default). With more slots, one batch can hold the tokens of more than one
     slot.
-  - Speed in the same test (time for the 53 prompts, one run each; we saw about 6 % difference from run to run): MTP +
-    lookup 320 s with the limit, 261 s without it; DFlash2 337 s with the limit, 370 s without it.
+  - Speed: the limit makes the drafts shorter. Times for the 53 prompts (prompt reads included), one run each.
+    Machine 1: drafting off 437 s and 464 s; MTP + lookup 320 s with the limit, 261 s with the v1.2.5 limit; DFlash2
+    337 s with the limit, 370 s with the v1.2.5 limit. Machine 2: drafting off 523 s and 620 s; MTP + lookup 444 s
+    with the limit, 311 s with the v1.2.5 limit; DFlash2 420 s with the limit. The two drafting-off runs are 6 % apart
+    on machine 1 and 19 % apart on machine 2, so differences of less than about 20 % can be run-to-run differences.
   - To go back to the v1.2.5 limit: `$env:LLAMA_SPEC_VERIFY_MAX_ROWS = '33'` before the start. Then drafting checks up
     to 33 tokens in one batch (MTP + lookup) or 8 (DFlash2), as in v1.2.5, and the output with drafting can be
     different from the output without drafting. The fidelity is the same (our Turing KL check). A value that you set
