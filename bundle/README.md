@@ -182,8 +182,21 @@ How the answers felt (long-document answers, chat after a restart, code, tools):
 - Newer cards (for example B200, or compute capability 12.1) run the engine's portable code: the driver compiles it at
   the first start (about 1.5 minutes in our test on an RTX 5070 run on that code; later starts about 10 s, from the driver's cache). We have not tested these cards.
   On Windows this needs a driver that supports CUDA 13.4.
-- On RTX 20 (Turing) cards, drafting (MTP or DFlash2) is not bit-identical to one-token decoding: near ties can round
-  the other way in the verify path. The fidelity is the same (our Turing KL check). On RTX 30 / 40 it is bit-identical.
+- Cards with compute capability 7.5 (Turing: RTX 20, GTX 16, TITAN RTX, Quadro RTX, T4): the engine computes a batch
+  of 4 or more tokens with other kernels than one token. So with drafting (MTP or DFlash2) the output can be different
+  from the output without drafting ([issue #44](https://github.com/professorpalmer/Kintsugi-27B/issues/44)). On these
+  cards the launcher sets `LLAMA_SPEC_VERIFY_MAX_ROWS=3` when drafting is on: a draft check batch then has at most 3
+  tokens (the `verify` line of the launcher output says so). On other cards the launcher does not set it.
+  - Our test: with the limit, the output with drafting was equal to the output without drafting, with MTP + lookup and
+    with DFlash2 (one Quadro RTX 6000 with 24 GB, the v1.2.5 Linux bundle with the limit set by hand, one slot, 53
+    prompts, 4,444 generated tokens). We did not test a 12 GB card (the tiered K/V cache) or Windows.
+  - The limit needs one slot (`-np 1`, the default). With more slots, one batch can hold the tokens of more than one
+    slot.
+  - Speed in the same test (time for the 53 prompts, one run each; we saw about 6 % difference from run to run): MTP +
+    lookup 320 s with the limit, 261 s without it; DFlash2 337 s with the limit, 370 s without it.
+  - To remove the limit: `$env:LLAMA_SPEC_VERIFY_MAX_ROWS = '0'` before the start. Then drafting checks up to 33
+    tokens in one batch (MTP + lookup) or 8 (DFlash2), as in v1.2.5, and the output with drafting can be different
+    from the output without drafting. The fidelity is the same (our Turing KL check). A value that you set is kept.
 
 ## Files in this folder
 

@@ -52,6 +52,10 @@
 #   GGML_CUDA_KV_TIER_STAGING_AHEAD  K/V look-ahead in MiB: the engine copies the K/V cells in system RAM ahead of
 #                          use. Default 16 with the DFlash2 drafter (faster replies in long chats; about 32 MiB of
 #                          VRAM); not set with MTP + lookup drafting. Your value wins (0 = off)
+#   LLAMA_SPEC_VERIFY_MAX_ROWS  tokens in one draft check batch at most. Default 3 on a Turing card (compute capability
+#                          7.5: RTX 20, GTX 16, TITAN RTX, Quadro RTX, T4) with drafting on, so that the output with
+#                          drafting is equal to the output without drafting (issue #44); not set on other cards. Your
+#                          value wins (0 = no limit)
 #   KINTSUGI_TEST_DRIVER   replaces the driver version that nvidia-smi gives (tests)
 set -u
 # the bundle folder, resolved (readlink -f): the same path whether the script, the folder or a parent is reached
@@ -140,6 +144,12 @@ if [[ "$CC" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
 else
   echo "WARN   could not read the card's compute capability from nvidia-smi: the card check is skipped"
 fi
+# Turing (compute capability 7.5, issue #44): the engine computes a batch of 4 or more tokens with other kernels than one
+# token, so drafting changes the output. A card that is 7.5 among all the cards that nvidia-smi lists (the server uses
+# them all) gets the draft check limit below. No value or an error from nvidia-smi: no limit.
+CC_ALL="$(pick TEST_CC '')"
+[ -z "$CC_ALL" ] && { CC_ALL="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2> /dev/null)" || CC_ALL=""; }
+TURING=0; printf '%s\n' "$CC_ALL" | tr -d ' \t\r' | grep -q -x '7\.5' && TURING=1
 
 # ---- CPU (issue #21): bin/libggml-cpu.so.0 is built for AVX2 + FMA + BMI2 + F16C (Intel Haswell 2013 / AMD Zen 2017 or
 # ---- newer); bin/cpu-avx/libggml-cpu.so.0 for AVX + F16C (Intel Ivy Bridge 2012 or newer). On a CPU without AVX2, FMA
@@ -358,6 +368,10 @@ export GGML_CUDA_POOL_RESERVE_MIB="${GGML_CUDA_POOL_RESERVE_MIB:-96}"
 # K/V look-ahead (v1.2.5, sb32445): on by default only with the DFlash2 drafter (the measured setup); a user value wins.
 AHEAD_USER=0; [ -n "${GGML_CUDA_KV_TIER_STAGING_AHEAD:-}" ] && AHEAD_USER=1
 SET_AHEAD=0; if [ "$MODE" = dflash ] && [ $AHEAD_USER = 0 ]; then export GGML_CUDA_KV_TIER_STAGING_AHEAD=16; SET_AHEAD=1; fi
+# Turing: a draft check batch of at most 3 tokens (the sampled token and 2 draft tokens) uses the kernels of one token,
+# so the output with drafting is equal to the output without drafting (issue #44). A user value (also an empty one) wins.
+VERIFY_USER=0; [ -n "${LLAMA_SPEC_VERIFY_MAX_ROWS+x}" ] && VERIFY_USER=1
+SET_VERIFY=0; if [ $TURING = 1 ] && [ "$MODE" != off ] && [ $VERIFY_USER = 0 ]; then export LLAMA_SPEC_VERIFY_MAX_ROWS=3; SET_VERIFY=1; fi
 export GGML_CUDA_DEDICATED_CEILING_MIB="${GGML_CUDA_DEDICATED_CEILING_MIB:-$CEILING}"
 if [ "$HEAD2" -gt 0 ]; then export LLAMA_HEAD2="$HEAD2" LLAMA_HEAD2_TYPE="${LLAMA_HEAD2_TYPE:-q4_0}"; fi
 READ="$(pick READ fast)"
@@ -465,6 +479,11 @@ echo "template $([ "$TEMPLATE" = model ] && echo "the model file's own" || echo 
 case "$MODE" in off) SPEC_TXT=off ;; dflash) SPEC_TXT="DFlash2 draft 7 ($(basename "$DRAFTER"))" ;; *) SPEC_TXT="MTP draft $DRAFT + lookup" ;; esac
 echo "spec   $SPEC_TXT; thinking $THINK; effort $EFFORT; read $GGML_ESCHA_PREFILL"
 [ -n "$DRAFT_NOTE" ] && echo "$DRAFT_NOTE"
+if [ $SET_VERIFY = 1 ]; then
+  echo "verify Turing card (compute capability 7.5): LLAMA_SPEC_VERIFY_MAX_ROWS=3, a draft check batch has at most 3 tokens, so the output with drafting is equal to the output without drafting (issue #44). To remove the limit: LLAMA_SPEC_VERIFY_MAX_ROWS=0 (see README.md)$([ "$SLOTS" -gt 1 ] && echo ". With $SLOTS slots one batch can hold the tokens of more than one slot: for equal output use one slot (-np 1)")"
+elif [ $TURING = 1 ] && [ "$MODE" != off ]; then
+  echo "verify Turing card (compute capability 7.5): LLAMA_SPEC_VERIFY_MAX_ROWS=$LLAMA_SPEC_VERIFY_MAX_ROWS (your value; with no value the launcher sets 3). With a value other than 2 or 3 the output with drafting can differ from the output without drafting (see README.md)"
+fi
 [ -n "${RS_NOTE:-}" ] && echo "$RS_NOTE"
 [ -n "$RULES_LINE" ] && echo "$RULES_LINE"
 if [ "$VISION" = off ]; then echo "vision off"; else echo "vision $VISION ($(basename "$MMPROJ")), up to $IMG_MAX tokens per image"; fi
@@ -529,6 +548,7 @@ retry_mtp() {   # retry_mtp <why>: returns only when no retry applies
   done
   [ "$SET_DFLASH_UB" = 1 ] && unset LLAMA_DFLASH_DRAFT_UBATCH
   [ "$SET_AHEAD" = 1 ] && unset GGML_CUDA_KV_TIER_STAGING_AHEAD
+  [ "$SET_VERIFY" = 1 ] && unset LLAMA_SPEC_VERIFY_MAX_ROWS
   exec env KINTSUGI_DRAFT=mtp KINTSUGI_DFLASH_RETRIED=1 bash "$ROOT/start-server.sh" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
 }
 if [ $WAIT = 0 ]; then
