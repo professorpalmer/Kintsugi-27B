@@ -151,10 +151,10 @@ measurements.
   1,164 answers at 10 requests per server, 0 with one request or with the drafter off). It led to the v1.2.2 fix (#25).
 - **RaZieLRaH**: the report of a server that stopped five times with error 0xC0000409 on an RTX 5070 Ti laptop (#42),
   which led to the restart option of v1.2.6 (`KINTSUGI_RESTART`).
-- **HoboStank**: the Hermes Agent section of the harness guide (#41) and the
-  [hermes-local-27b](https://github.com/HoboStank/hermes-local-27b) installer it links (pinned to tag v1.0.0). The
-  plain model is the default entry; the refusal-vector entry is opt-in. Tested through Hermes on an RTX 5090: the
-  plain entry refused 61 of 64 harmful prompts, 0 of 32 harmless prompts, and gave 24 of 24 known answers.
+- **HoboStank**: the Hermes Agent section of the harness guide in this repository (`harnesses/README.md`, #41) and
+  the [hermes-local-27b](https://github.com/HoboStank/hermes-local-27b) installer it links (pinned to tag v1.0.0).
+  The plain model is the default entry; the refusal-vector entry is opt-in. Tested through Hermes on an RTX 5090:
+  the plain entry refused 61 of 64 harmful prompts and gave 24 of 24 known answers.
 
 ## Citations
 
