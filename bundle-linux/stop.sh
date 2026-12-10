@@ -9,6 +9,24 @@ ROOT="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 BIN="$ROOT/bin"   # ROOT is resolved, as /proc/<pid>/exe shows the program file
 LAYER="$ROOT/layer/bonsai_layer.py"
 
+# ---- restart option (KINTSUGI_RESTART): only when logs/restart-state.json is there. First the stop marker (no restart
+#      after this stop), then the supervisor of this folder (this folder's start-server.sh with --supervise) ends: it ends
+#      by itself when it sees the marker (and logs it); after 5 s it is stopped. Then the servers and the layer.
+if [ -f "$ROOT/logs/restart-state.json" ]; then
+  echo stop.sh > "$ROOT/logs/restart.stop" 2> /dev/null
+  sups=()
+  for d in /proc/[0-9]*; do
+    [ -r "$d/cmdline" ] || continue
+    cmd="$(tr '\0' ' ' < "$d/cmdline" 2> /dev/null)"
+    case "$cmd" in *"$ROOT/start-server.sh --supervise "*) sups+=("${d#/proc/}") ;; esac
+  done
+  for i in $(seq 1 25); do
+    up=0; for s in ${sups[@]+"${sups[@]}"}; do kill -0 "$s" 2> /dev/null && up=1; done
+    [ $up = 0 ] && break; sleep 0.2
+  done
+  for s in ${sups[@]+"${sups[@]}"}; do kill -9 "$s" 2> /dev/null; done
+fi
+
 # the layer processes of this folder: python with this folder's bonsai_layer.py on its command line
 layers=()
 for d in /proc/[0-9]*; do

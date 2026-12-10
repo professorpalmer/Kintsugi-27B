@@ -58,14 +58,217 @@
 #                          7.5: RTX 20, GTX 16, TITAN RTX, Quadro RTX, T4) with drafting on, so that the output with
 #                          drafting is equal to the output without drafting (issue #44); not set on other cards. Your
 #                          value wins (33 = the v1.2.5 limit; 0 = no limit)
-param([int]$Port = 8080, [string]$Effort = '', [string]$ToolRules = '', [switch]$Wait, [switch]$DryRun)
+#   KINTSUGI_RESTART       0 or not set (default) = off. 1 to 5 = when the server stops after "ready" (a crash), start it
+#                          again, at most this many times in total for one launcher start (also -Restart N; -Restart
+#                          wins). A hidden supervisor process (this script) starts the server and reads its exit code.
+#                          Log: logs\restart.log. stop.ps1 stops the supervisor too. Restarts need "ready", so use -Wait
+param([int]$Port = 8080, [string]$Effort = '', [string]$ToolRules = '', [switch]$Wait, [switch]$DryRun, [string]$Restart = '', [string]$Supervise = '')
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Self = $MyInvocation.MyCommand.Path
+$Env0 = @{}; foreach ($e in [Environment]::GetEnvironmentVariables().GetEnumerator()) { $Env0[$e.Key] = $e.Value }
 function Pick($name, $default) {
     foreach ($n in @("KINTSUGI_$name", "ESCHA_$name")) {
         $v = [Environment]::GetEnvironmentVariable($n); if ($v) { return $v }
     }
     $default
+}
+
+# ---- Restart option (issue #42). KINTSUGI_RESTART=N (or -Restart N), N = 1 to 5: the launcher does not start the server
+# ---- itself. It writes logs\restart-state.json (server program, arguments, environment, ports, log, N) and starts ONE
+# ---- hidden supervisor: this script with -Supervise <state file>. The supervisor starts the server as its child, writes
+# ---- logs\server.pid, and writes logs\server-exit.txt (pid, exit code, time) when the server ends. After "ready" (the
+# ---- launcher writes logs\supervisor.ready) it starts a stopped server again, at most N times in total; each step is
+# ---- in logs\restart.log. The supervisor starts with no handles of the caller (Start-Process with no redirection),
+# ---- so a caller that captures the launcher output gets its end after "ready". Not set or 0: the launcher starts the
+# ---- server itself, as before, and writes no file of the restart option.
+function Get-IsoTime { (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz') }
+function Write-FileAtomic([string]$Path, [string]$Text) {
+    # a reader of the file (the other process) can block the replace for a moment: try again, then write in place
+    $t = "$Path.$PID.tmp"; $enc = New-Object Text.UTF8Encoding $false
+    [IO.File]::WriteAllText($t, $Text, $enc)
+    for ($i = 0; $i -lt 50; $i++) {
+        try { if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($t, $Path, [System.Management.Automation.Language.NullString]::Value) } else { [IO.File]::Move($t, $Path) }; return } catch { Start-Sleep -Milliseconds 100 }
+    }
+    Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllText($Path, $Text, $enc)
+}
+function Format-ExitCode([int]$Code) { if ($Code -lt 0) { '0x{0:X8}' -f $Code } else { "$Code" } }
+function ConvertFrom-ExitCode([string]$Text) {
+    if ($Text -match '^0x([0-9A-Fa-f]{1,8})$') { return [BitConverter]::ToInt32([BitConverter]::GetBytes([Convert]::ToUInt32($Matches[1], 16)), 0) }
+    [int]$Text
+}
+function Invoke-Supervisor([string]$StateFile) {
+    $ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
+    $logs = Split-Path -Parent $StateFile
+    $rlog = Join-Path $logs 'restart.log'; $slog = Join-Path $logs 'supervisor.log'
+    $enc = New-Object Text.UTF8Encoding $false
+    function Write-RLog($t) { [IO.File]::AppendAllText($rlog, "$(Get-IsoTime) $t`r`n", $enc) }
+    function Write-SLog($t) { try { [IO.File]::AppendAllText($slog, "$(Get-IsoTime) $t`r`n", $enc) } catch { } }
+    try {
+        $st = Get-Content -Raw -LiteralPath $StateFile | ConvertFrom-Json
+        $t0 = (Get-Process -Id $PID).StartTime
+        foreach ($pr in @($st.env.PSObject.Properties)) { [Environment]::SetEnvironmentVariable($pr.Name, $(if ($null -eq $pr.Value) { $null } else { [string]$pr.Value })) }
+        $N = [int]$st.restarts; $exe = [string]$st.program; $bin = Split-Path -Parent $exe; $log = [string]$st.log
+        $stopF = Join-Path $logs 'restart.stop'; $readyF = Join-Path $logs 'supervisor.ready'
+        $exitF = Join-Path $logs 'server-exit.txt'; $pidF = Join-Path $logs 'server.pid'
+        $ReadyS = 300; $t = [Environment]::GetEnvironmentVariable('KINTSUGI_TEST_RESTART_READY_S'); if ("$t" -match '^\d+$') { $ReadyS = [int]$t }
+        Write-SLog "supervisor pid $PID, state file $StateFile"
+        function Start-Srv {
+            $sp = Start-Process -FilePath $exe -ArgumentList $st.args -WorkingDirectory $bin `
+                -RedirectStandardOutput ($log + '.out') -RedirectStandardError $log -WindowStyle Hidden -PassThru
+            $null = $sp.Handle   # Windows PowerShell 5.1 keeps the exit code of a -PassThru process only when its handle was read
+            Write-FileAtomic $pidF "$($sp.Id)`r`n"
+            $sp
+        }
+        # the state file is still the one of this supervisor (a new manual launcher start deletes it)
+        function Test-Ours {
+            try { return ((Get-Content -Raw -LiteralPath $StateFile -ErrorAction Stop | ConvertFrom-Json).id -eq $st.id) } catch { return $false }
+        }
+        function Test-LauncherAlive { $l = Get-Process -Id ([int]$st.launcher_pid) -ErrorAction SilentlyContinue; [bool]($l -and $l.StartTime -le $t0) }
+        function Write-ExitFile($sp) {
+            $sp.WaitForExit()
+            $c = Format-ExitCode $sp.ExitCode
+            Write-FileAtomic $exitF "$($sp.Id) $c $(Get-IsoTime)`r`n"
+            $c
+        }
+        $p = Start-Srv
+        if ($st.retry) { Write-RLog "supervisor started for the DFlash2 -> MTP retry (server pid $($p.Id))" }
+        else { Write-RLog "supervisor started: at most $N restarts after a server stop (server pid $($p.Id))" }
+        $k = 0
+        while ($true) {
+            $why = 'exit'
+            while (-not $p.WaitForExit(500)) {
+                if (Test-Path -LiteralPath $stopF) { $why = 'stop'; break }
+                if (-not (Test-Ours)) { $why = 'gone'; break }
+            }
+            if ($why -eq 'stop') { Write-RLog 'no restart: stopped by stop.ps1'; return }
+            if ($why -eq 'gone') { Write-RLog 'no restart: the state file was replaced by a new launcher start'; return }
+            $code = Write-ExitFile $p
+            if (-not (Test-Path -LiteralPath $readyF)) {
+                # stopped before "ready": the launcher prints the failure (it reads server-exit.txt). It deletes that
+                # file only for its one DFlash2 -> MTP retry; no restart here in either case.
+                $until = (Get-Date).AddSeconds(600)
+                while ((Get-Date) -lt $until -and (Test-Path -LiteralPath $exitF) -and (Test-LauncherAlive)) { Start-Sleep -Milliseconds 250 }
+                if (-not (Test-Path -LiteralPath $exitF)) {
+                    Write-RLog "start failed (exit $code) before ready: the launcher retries once with MTP + lookup (DFlash2 -> MTP retry)"
+                } else { Write-RLog "start failed (exit $code)" }
+                return
+            }
+            Write-RLog "server exit code $code (read by the parent process)"
+            if (Test-Path -LiteralPath $stopF) { Write-RLog 'no restart: stopped by stop.ps1'; return }
+            if ($k -ge $N) { Write-RLog "restart limit reached ($N)"; return }
+            if (-not (Test-Ours)) { Write-RLog 'no restart: the state file was replaced by a new launcher start'; return }
+            $left = @(Get-Process llama-server -ErrorAction SilentlyContinue | Where-Object { $x = ''; try { $x = $_.Path } catch { }; $x -and $x.ToLower().StartsWith(($bin + '\').ToLower()) })
+            if ($left.Count) { Write-RLog "no restart: a server of this folder still runs (pid $($left[0].Id))"; return }
+            $sport = [int]$st.server_port
+            $bound = @(Get-NetTCPConnection -LocalPort $sport -State Listen -ErrorAction SilentlyContinue).Count -gt 0
+            if (-not $bound) {
+                $c = New-Object Net.Sockets.TcpClient
+                try { $bound = $c.ConnectAsync('127.0.0.1', $sport).Wait(1000) -and $c.Connected } catch { } finally { $c.Close() }
+            }
+            if ($bound) { Write-RLog "no restart: port $sport in use"; return }
+            $k++
+            $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+            $kept = Join-Path $logs "server-stop-$k-$stamp.log"
+            foreach ($pair in @(@($log, $kept), @(($log + '.out'), ($kept + '.out')))) {
+                for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $pair[0]); $i++) {
+                    try { Move-Item -LiteralPath $pair[0] -Destination $pair[1] -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 250 }
+                }
+            }
+            $p = Start-Srv
+            Write-RLog "restart $k of ${N}: started (pid $($p.Id))"
+            $until = (Get-Date).AddSeconds($ReadyS); $up = $false
+            while ((Get-Date) -lt $until) {
+                if ($p.HasExited) { $c = Write-ExitFile $p; Write-RLog "restart $k of ${N}: the start failed (exit $c)"; return }
+                if (Test-Path -LiteralPath $stopF) { Write-RLog "restart $k of ${N}: stopped by stop.ps1 before ready"; return }
+                try { $up = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "http://127.0.0.1:$sport/health").StatusCode -eq 200 } catch { }
+                if ($up) { break }
+                Start-Sleep 1
+            }
+            if (-not $up) {
+                Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+                $null = Write-ExitFile $p
+                Write-RLog "restart $k of ${N}: the start failed (not ready after $ReadyS s)"; return
+            }
+            Write-RLog "restart $k of ${N}: ready"
+        }
+    } catch { Write-SLog "supervisor error: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" }
+}
+if ($Supervise) { Invoke-Supervisor $Supervise; exit 0 }
+$RestartSet = if ($Restart -ne '') { $Restart } else { Pick 'RESTART' '' }
+$RestartN = 0
+if ("$RestartSet".Trim() -ne '') {
+    if ("$RestartSet".Trim() -notmatch '^[0-5]$') { Write-Host "usage: KINTSUGI_RESTART (or -Restart) must be 0 (off) or 1 to 5 (restarts in total after a server stop), got '$RestartSet'"; exit 2 }
+    $RestartN = [int]"$RestartSet".Trim()
+}
+# Every manual start deletes the files of an earlier restart run (only the ones present; no output). restart.log,
+# supervisor.log and the kept server-stop-*.log files stay.
+if (-not $DryRun) {
+    foreach ($f in @('restart-state.json', 'server.pid', 'server-exit.txt', 'supervisor.ready', 'restart.stop')) {
+        $x = Join-Path (Join-Path $Root 'logs') $f
+        if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Force }
+    }
+}
+# The launcher's view of a server that the supervisor started: the same members that the launcher reads from a
+# process it started itself (HasExited, ExitCode, ExitTime, StartTime, WaitForExit); the exit code from server-exit.txt.
+function New-ServerView([int]$Id, [string]$ExitFile) {
+    $o = New-Object psobject -Property @{ Id = $Id; StartTime = (Get-Date); ExitFile = $ExitFile }
+    $sp = Get-Process -Id $Id -ErrorAction SilentlyContinue
+    if ($sp) { try { $o.StartTime = $sp.StartTime } catch { } }
+    $o | Add-Member -MemberType ScriptMethod -Name ExitInfo -Value {
+        for ($i = 0; $i -lt 30; $i++) {
+            if (Test-Path -LiteralPath $this.ExitFile) {
+                $w = "$(Get-Content -LiteralPath $this.ExitFile -TotalCount 1 -ErrorAction SilentlyContinue)".Trim().Split(' ')
+                if ($w.Count -ge 3 -and $w[0] -eq "$($this.Id)") { return @((ConvertFrom-ExitCode $w[1]), [datetime]::Parse($w[2])) }
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        $null
+    }
+    $o | Add-Member -MemberType ScriptProperty -Name HasExited -Value { (Test-Path -LiteralPath $this.ExitFile) -or -not (Get-Process -Id $this.Id -ErrorAction SilentlyContinue) }
+    $o | Add-Member -MemberType ScriptProperty -Name ExitCode -Value { $i = $this.ExitInfo(); if ($null -eq $i) { throw 'no exit code' }; $i[0] }
+    $o | Add-Member -MemberType ScriptProperty -Name ExitTime -Value { $i = $this.ExitInfo(); if ($null -eq $i) { Get-Date } else { $i[1] } }
+    $o | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {
+        param([int]$Ms = -1)
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $this.HasExited) { if ($Ms -ge 0 -and $sw.ElapsedMilliseconds -ge $Ms) { return $false }; Start-Sleep -Milliseconds 100 }
+        $true
+    }
+    $o
+}
+$SupProc = $null
+function Start-Supervisor {
+    $logs = Join-Path $Root 'logs'
+    $state = Join-Path $logs 'restart-state.json'
+    # DFlash2 -> MTP retry: the old supervisor writes its line and ends first
+    if ($script:SupProc) {
+        try { if (-not $script:SupProc.WaitForExit(15000)) { Stop-Process -Id $script:SupProc.Id -Force -ErrorAction SilentlyContinue } } catch { }
+    }
+    $envAdd = [ordered]@{}
+    foreach ($e in [Environment]::GetEnvironmentVariables().GetEnumerator()) {
+        if (-not $Env0.ContainsKey($e.Key) -or $Env0[$e.Key] -cne $e.Value) { $envAdd[$e.Key] = $e.Value }
+    }
+    foreach ($n in $Env0.Keys) { if ($null -eq [Environment]::GetEnvironmentVariable($n)) { $envAdd[$n] = $null } }
+    $s = [ordered]@{ version = 1; id = [guid]::NewGuid().ToString(); root = $Root; program = (Join-Path $Bin 'llama-server.exe')
+                     args = ($SrvArgs -join ' '); env = $envAdd; port = $Port; server_port = $ServerPort; log = $log
+                     restarts = $RestartN; launcher_pid = $PID; retry = [bool]$Retried; supervisor_pid = 0 }
+    Write-FileAtomic $state ($s | ConvertTo-Json -Depth 4)
+    $sup = Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass',
+        '-WindowStyle', 'Hidden', '-File', ('"' + $Self + '"'), '-Supervise', ('"' + $state + '"'))
+    $script:SupProc = $sup
+    $s.supervisor_pid = $sup.Id
+    Write-FileAtomic $state ($s | ConvertTo-Json -Depth 4)
+    $pidFile = Join-Path $logs 'server.pid'; $id = 0
+    for ($i = 0; $i -lt 100 -and -not $id; $i++) {
+        $t = "$(Get-Content -Raw -LiteralPath $pidFile -ErrorAction SilentlyContinue)".Trim()
+        if ($t -match '^\d+$') { $id = [int]$t } else { Start-Sleep -Milliseconds 100 }
+    }
+    if (-not $id) {
+        Stop-Process -Id $sup.Id -Force -ErrorAction SilentlyContinue
+        Write-Host "supervisor did not start the server (log: $(Join-Path $logs 'supervisor.log'))"; exit 1
+    }
+    New-ServerView $id (Join-Path $logs 'server-exit.txt')
 }
 # A driver too old for CUDA 13 (or no CUDA device) does not stop the engine: it runs on the CPU, very slowly, and still
 # answers. Returns the stop message when the server log shows that, else $null.
@@ -374,6 +577,13 @@ function Test-MtpRetry($why) {
     if ($script:SetDflashUb) { Remove-Item Env:LLAMA_DFLASH_DRAFT_UBATCH -ErrorAction SilentlyContinue }
     if ($script:SetAhead) { Remove-Item Env:GGML_CUDA_KV_TIER_STAGING_AHEAD -ErrorAction SilentlyContinue; $script:SetAhead = $false }
     if ($script:SetVerify) { Remove-Item Env:LLAMA_SPEC_VERIFY_MAX_ROWS -ErrorAction SilentlyContinue; $script:SetVerify = $false }
+    if ($script:RestartN -gt 0) {
+        # restart option: the supervisor has written server-exit.txt; deleting it tells the supervisor that this is the
+        # DFlash2 -> MTP retry (its line in restart.log says so). The retry is not a manual start: only these 3 files go.
+        $lg = Join-Path $script:Root 'logs'
+        for ($i = 0; $i -lt 100 -and -not (Test-Path -LiteralPath (Join-Path $lg 'server-exit.txt')); $i++) { Start-Sleep -Milliseconds 100 }
+        foreach ($f in @('server.pid', 'server-exit.txt', 'supervisor.ready')) { Remove-Item -LiteralPath (Join-Path $lg $f) -Force -ErrorAction SilentlyContinue }
+    }
     $script:Retried = $true
     $true
 }
@@ -704,13 +914,18 @@ function Test-MtpRetry($why) {
     if ($RsNote) { Write-Host $RsNote }
     if ($RulesLine) { Write-Host $RulesLine }
     Write-Host "vision $(if ($Vision -eq 'off') { 'off' } else { "$Vision ($(Split-Path $Mmproj -Leaf)), up to $ImgMax tokens per image" })"
+    if ($RestartN -gt 0) { Write-Host "restart on: at most $RestartN restarts after a server stop (log: logs\restart.log)" }
     if ($DryRun) { Write-Host ("args   " + ($SrvArgs -join ' ')); exit 0 }
 
     $logs = Join-Path $Root 'logs'; New-Item -ItemType Directory -Force $logs | Out-Null
     $log = Join-Path $logs "server-$Port.log"
+    if ($RestartN -gt 0) {
+        $p = Start-Supervisor   # the supervisor starts the server with the same program, arguments and environment
+    } else {
     $p = Start-Process -FilePath (Join-Path $Bin 'llama-server.exe') -ArgumentList ($SrvArgs -join ' ') -WorkingDirectory $Bin `
         -RedirectStandardOutput ($log + '.out') -RedirectStandardError $log -WindowStyle Hidden -PassThru
     $null = $p.Handle   # Windows PowerShell 5.1 keeps the exit code of a -PassThru process only when its handle was read
+    }
     Write-Host "pid    $($p.Id)   log $log"
     $lp = $null
     $layerLog = Join-Path $logs "layer-$Port.log"
@@ -788,6 +1003,7 @@ function Test-MtpRetry($why) {
                 if ($over -gt 64 -or $spillLines -gt 0) {
                     Write-Host "SPILL  about $([math]::Max($over, 0)) MiB of the server's GPU memory are in system RAM: everything will be slow. Stop the server and start again with a larger KINTSUGI_MARGIN (now $Margin) or fewer KINTSUGI_CELLS (now $Cells)."
                 }
+                if ($RestartN -gt 0) { Write-FileAtomic (Join-Path $logs 'supervisor.ready') "$(Get-IsoTime)`r`n" }   # restarts from now on
                 Write-Host "ready  http://127.0.0.1:$Port/v1"; exit 0
             }
             if ($p.HasExited) { $m = Get-NoGpuMessage $log; if ($m) { Stop-NoGpu $m }

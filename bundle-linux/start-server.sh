@@ -56,6 +56,10 @@
 #                          7.5: RTX 20, GTX 16, TITAN RTX, Quadro RTX, T4) with drafting on, so that the output with
 #                          drafting is equal to the output without drafting (issue #44); not set on other cards. Your
 #                          value wins (33 = the v1.2.5 limit; 0 = no limit)
+#   KINTSUGI_RESTART       0 or not set (default) = off. 1 to 5 = when the server stops after "ready" (a crash), start it
+#                          again, at most this many times in total for one launcher start. A supervisor process (this
+#                          script, in its own session) starts the server and reads its exit code. Log: logs/restart.log.
+#                          stop.sh stops the supervisor too. Restarts need "ready", so use --wait
 #   KINTSUGI_TEST_DRIVER   replaces the driver version that nvidia-smi gives (tests)
 set -u
 # the bundle folder, resolved (readlink -f): the same path whether the script, the folder or a parent is reached
@@ -65,7 +69,7 @@ pick() {   # pick NAME DEFAULT: KINTSUGI_NAME, else ESCHA_NAME, else DEFAULT
   local a="KINTSUGI_$1" b="ESCHA_$1"
   if [ -n "${!a:-}" ]; then echo "${!a}"; elif [ -n "${!b:-}" ]; then echo "${!b}"; else echo "$2"; fi
 }
-PORT=8080; WAIT=0; DRY=0; RULES_FLAG=""
+PORT=8080; WAIT=0; DRY=0; RULES_FLAG=""; SUPERVISE=""
 ORIG_ARGS=("$@")   # for the one DFlash2 -> MTP retry (retry_mtp below)
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -73,9 +77,114 @@ while [ $# -gt 0 ]; do
     --wait) WAIT=1; shift ;;
     --dry-run) DRY=1; shift ;;
     --tool-rules) RULES_FLAG="${2:-}"; shift 2 ;;
+    --supervise) SUPERVISE="${2:-}"; shift 2 ;;   # restart option: the supervisor (started by this script)
     *) echo "unknown argument: $1 (use --port N, --tool-rules on|off, --wait, --dry-run)"; exit 2 ;;
   esac
 done
+
+# ---- Restart option (issue #42). KINTSUGI_RESTART=N, N = 1 to 5: the launcher does not start the server itself. It
+# ---- writes logs/restart-state.json (server program, arguments, environment, ports, log, N) and starts ONE supervisor:
+# ---- `setsid bash start-server.sh --supervise <state file>`, input from /dev/null, output to logs/supervisor.log (so a
+# ---- caller that captures the launcher output gets its end after "ready"). The supervisor starts the server as its
+# ---- child, writes logs/server.pid, and writes logs/server-exit.txt (pid, exit code, time) when the server ends. After
+# ---- "ready" (the launcher writes logs/supervisor.ready) it starts a stopped server again, at most N times in total;
+# ---- each step is in logs/restart.log. Not set or 0: the launcher starts the server itself, as before, and writes no
+# ---- file of the restart option.
+iso_time() { date +%Y-%m-%dT%H:%M:%S%:z; }
+write_atomic() { printf '%s\n' "$2" > "$1.$$.tmp" && mv -f "$1.$$.tmp" "$1"; }
+format_rc() {   # format_rc STATUS: an exit status, with the signal named when it is above 128
+  if [ "$1" -gt 128 ]; then echo "$1 (signal $(($1 - 128)), SIG$(kill -l $(($1 - 128)) 2> /dev/null || echo '?'))"; else echo "$1"; fi
+}
+json_str() { local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/\\r}"; s="${s//$'\n'/\\n}"; printf '"%s"' "$s"; }
+json_unstr() { local s="$1"; s="${s#\"}"; s="${s%\"}"; s="${s//\\\\/$'\001'}"; s="${s//\\\"/\"}"; s="${s//\\t/$'\t'}"; s="${s//\\r/$'\r'}"; s="${s//\\n/$'\n'}"; s="${s//$'\001'/\\}"; printf '%s' "$s"; }
+state_get() {   # state_get FILE KEY: one value of the state file (written by write_state below: one key per line)
+  local l; l="$(grep -m1 "^  \"$2\": " "$1" 2> /dev/null)" || return 1
+  l="${l#*\": }"; l="${l%,}"; json_unstr "$l"
+}
+supervise() {   # supervise STATE_FILE: runs in the supervisor process
+  local STATE="$1" LOGS RLOG ID PROG SLOG N SPORT LPID RETRY BINDIR READY_S=300 k=0 SPID RC CODE why l d up stamp kept i
+  LOGS="$(dirname "$STATE")"; RLOG="$LOGS/restart.log"
+  rlog() { echo "$(iso_time) $*" >> "$RLOG"; }
+  ID="$(state_get "$STATE" id)"; PROG="$(state_get "$STATE" program)"; SLOG="$(state_get "$STATE" log)"
+  N="$(state_get "$STATE" restarts)"; SPORT="$(state_get "$STATE" server_port)"; LPID="$(state_get "$STATE" launcher_pid)"
+  RETRY="$(state_get "$STATE" retry)"; BINDIR="$(dirname "$PROG")"
+  [[ "${KINTSUGI_TEST_RESTART_READY_S:-}" =~ ^[0-9]+$ ]] && READY_S=$KINTSUGI_TEST_RESTART_READY_S
+  local SARGS=()
+  while IFS= read -r l; do SARGS+=("$(json_unstr "${l%,}")"); done < <(sed -n '/^  "args": \[$/,/^  \],$/p' "$STATE" | sed '1d;$d' | sed 's/^    //')
+  echo "$(iso_time) supervisor pid $$, state file $STATE"
+  ours() { [ -f "$STATE" ] && [ "$(state_get "$STATE" id)" = "$ID" ]; }
+  start_srv() { "$PROG" "${SARGS[@]}" > "$SLOG.out" 2> "$SLOG" < /dev/null & SPID=$!; write_atomic "$LOGS/server.pid" "$SPID"; }
+  exit_file() { wait "$SPID"; RC=$?; CODE="$(format_rc "$RC")"; write_atomic "$LOGS/server-exit.txt" "$SPID $CODE $(iso_time)"; }
+  start_srv
+  if [ "$RETRY" = true ]; then rlog "supervisor started for the DFlash2 -> MTP retry (server pid $SPID)"
+  else rlog "supervisor started: at most $N restarts after a server stop (server pid $SPID)"; fi
+  while true; do
+    why=exit
+    while kill -0 "$SPID" 2> /dev/null; do
+      [ -f "$LOGS/restart.stop" ] && { why=stop; break; }
+      ours || { why=gone; break; }
+      sleep 0.5
+    done
+    [ $why = stop ] && { rlog "no restart: stopped by stop.sh"; return 0; }
+    [ $why = gone ] && { rlog "no restart: the state file was replaced by a new launcher start"; return 0; }
+    exit_file
+    if [ ! -f "$LOGS/supervisor.ready" ]; then
+      # stopped before "ready": the launcher prints the failure (it reads server-exit.txt). It deletes that file only
+      # for its one DFlash2 -> MTP retry; no restart here in either case.
+      for i in $(seq 1 2400); do { [ -f "$LOGS/server-exit.txt" ] && kill -0 "$LPID" 2> /dev/null; } || break; sleep 0.25; done
+      if [ ! -f "$LOGS/server-exit.txt" ]; then
+        rlog "start failed (exit $CODE) before ready: the launcher retries once with MTP + lookup (DFlash2 -> MTP retry)"
+      else rlog "start failed (exit $CODE)"; fi
+      return 0
+    fi
+    rlog "server exit code $CODE (read by the parent process)"
+    [ -f "$LOGS/restart.stop" ] && { rlog "no restart: stopped by stop.sh"; return 0; }
+    [ "$k" -ge "$N" ] && { rlog "restart limit reached ($N)"; return 0; }
+    ours || { rlog "no restart: the state file was replaced by a new launcher start"; return 0; }
+    for d in /proc/[0-9]*; do
+      [ "$(readlink "$d/exe" 2> /dev/null)" = "$BINDIR/llama-server" ] && { rlog "no restart: a server of this folder still runs (pid ${d#/proc/})"; return 0; }
+    done
+    if (exec 3<> "/dev/tcp/127.0.0.1/$SPORT") 2> /dev/null \
+       || { command -v ss > /dev/null && [ -n "$(ss -H -ltn "sport = :$SPORT" 2> /dev/null)" ]; }; then
+      rlog "no restart: port $SPORT in use"; return 0
+    fi
+    k=$((k + 1))
+    stamp="$(date +%Y%m%d-%H%M%S)"; kept="$LOGS/server-stop-$k-$stamp.log"
+    [ -f "$SLOG" ] && mv -f "$SLOG" "$kept"
+    [ -f "$SLOG.out" ] && mv -f "$SLOG.out" "$kept.out"
+    start_srv
+    rlog "restart $k of $N: started (pid $SPID)"
+    up=0
+    for i in $(seq 1 "$READY_S"); do
+      kill -0 "$SPID" 2> /dev/null || { exit_file; rlog "restart $k of $N: the start failed (exit $CODE)"; return 0; }
+      [ -f "$LOGS/restart.stop" ] && { rlog "restart $k of $N: stopped by stop.sh before ready"; return 0; }
+      curl -sf -m 3 "http://127.0.0.1:$SPORT/health" > /dev/null 2>&1 && { up=1; break; }
+      sleep 1
+    done
+    if [ $up = 0 ]; then
+      kill -9 "$SPID" 2> /dev/null; exit_file
+      rlog "restart $k of $N: the start failed (not ready after $READY_S s)"; return 0
+    fi
+    rlog "restart $k of $N: ready"
+  done
+}
+if [ -n "$SUPERVISE" ]; then supervise "$SUPERVISE"; exit 0; fi
+declare -A ENV0=(); for n in $(compgen -e); do ENV0[$n]="${!n-}"; done   # the environment at the start (restart option)
+RESTART_SET="$(pick RESTART '')"; RESTART_N=0
+if [ -n "$RESTART_SET" ]; then
+  case "$RESTART_SET" in
+    [0-5]) RESTART_N=$RESTART_SET ;;
+    *) echo "usage: KINTSUGI_RESTART must be 0 (off) or 1 to 5 (restarts in total after a server stop), got '$RESTART_SET'"; exit 2 ;;
+  esac
+fi
+# Every manual start deletes the files of an earlier restart run (only the ones present; no output); the one DFlash2 ->
+# MTP retry start deletes only server.pid, server-exit.txt and supervisor.ready. restart.log, supervisor.log and the kept
+# server-stop-*.log files stay.
+if [ $DRY = 0 ]; then
+  if [ -n "${KINTSUGI_DFLASH_RETRIED:-}" ]; then RM_FILES="server.pid server-exit.txt supervisor.ready"
+  else RM_FILES="restart-state.json server.pid server-exit.txt supervisor.ready restart.stop"; fi
+  for f in $RM_FILES; do [ -e "$ROOT/logs/$f" ] && rm -f "$ROOT/logs/$f"; done
+fi
 
 MODEL="$(pick MODEL "$ROOT/models/Kintsugi-27B-12G.gguf")"
 BIN="$ROOT/bin"
@@ -488,12 +597,64 @@ fi
 [ -n "${RS_NOTE:-}" ] && echo "$RS_NOTE"
 [ -n "$RULES_LINE" ] && echo "$RULES_LINE"
 if [ "$VISION" = off ]; then echo "vision off"; else echo "vision $VISION ($(basename "$MMPROJ")), up to $IMG_MAX tokens per image"; fi
+[ "$RESTART_N" -gt 0 ] && echo "restart on: at most $RESTART_N restarts after a server stop (log: logs/restart.log)"
 if [ $DRY = 1 ]; then echo "args   ${ARGS[*]}"; exit 0; fi
 
 LOGS="$ROOT/logs"; mkdir -p "$LOGS"
 LOG="$LOGS/server-$PORT.log"
+write_state() {   # write_state SUPERVISOR_PID: logs/restart-state.json, one key per line
+  local f="$LOGS/restart-state.json" i n v first=1
+  {
+    echo "{"
+    echo "  \"version\": 1,"
+    echo "  \"id\": \"$STATE_ID\","
+    echo "  \"root\": $(json_str "$ROOT"),"
+    echo "  \"program\": $(json_str "$BIN/llama-server"),"
+    echo "  \"args\": ["
+    for ((i = 0; i < ${#ARGS[@]}; i++)); do echo "    $(json_str "${ARGS[i]}")$([ $((i + 1)) -lt ${#ARGS[@]} ] && echo ,)"; done
+    echo "  ],"
+    echo "  \"env\": {"
+    for n in $(compgen -e); do
+      v="${!n-}"
+      if [ -z "${ENV0[$n]+x}" ] || [ "${ENV0[$n]}" != "$v" ]; then
+        [ $first = 1 ] || echo ","
+        printf '    %s: %s' "$(json_str "$n")" "$(json_str "$v")"; first=0
+      fi
+    done
+    [ $first = 1 ] || echo
+    echo "  },"
+    echo "  \"port\": $PORT,"
+    echo "  \"server_port\": $SERVER_PORT,"
+    echo "  \"log\": $(json_str "$LOG"),"
+    echo "  \"restarts\": $RESTART_N,"
+    echo "  \"launcher_pid\": $$,"
+    echo "  \"retry\": $([ -n "${KINTSUGI_DFLASH_RETRIED:-}" ] && echo true || echo false),"
+    echo "  \"supervisor_pid\": $1"
+    echo "}"
+  } > "$f.$$.tmp" && mv -f "$f.$$.tmp" "$f"
+}
+if [ "$RESTART_N" -gt 0 ]; then
+  # DFlash2 -> MTP retry: the old supervisor writes its line and ends first
+  OLD_SUP="$(state_get "$LOGS/restart-state.json" supervisor_pid 2> /dev/null)"
+  if [ -n "$OLD_SUP" ] && [ "$OLD_SUP" != 0 ]; then
+    for i in $(seq 1 75); do kill -0 "$OLD_SUP" 2> /dev/null || break; sleep 0.2; done
+    kill -9 "$OLD_SUP" 2> /dev/null
+  fi
+  STATE_ID="$(date +%s%N)-$$-$RANDOM"
+  write_state 0
+  setsid bash "$ROOT/start-server.sh" --supervise "$LOGS/restart-state.json" < /dev/null >> "$LOGS/supervisor.log" 2>&1 &
+  SUP=$!
+  write_state "$SUP"
+  SP=""
+  for i in $(seq 1 100); do
+    SP="$(tr -dc '0-9' < "$LOGS/server.pid" 2> /dev/null)"; [ -n "$SP" ] && break
+    sleep 0.1
+  done
+  if [ -z "$SP" ]; then kill -9 "$SUP" 2> /dev/null; echo "supervisor did not start the server (log: $LOGS/supervisor.log)"; exit 1; fi
+else
 setsid nohup "$BIN/llama-server" "${ARGS[@]}" > "$LOG.out" 2> "$LOG" < /dev/null &
 SP=$!
+fi
 echo "$SP" > "$LOGS/server-$PORT.pid"
 echo "pid    $SP   log $LOG"
 LAYER_LOG="$LOGS/layer-$PORT.log"
@@ -516,9 +677,19 @@ not_started() {   # not_started: the server stopped within 15 s with an empty lo
   for f in "$LOG" "$LOG.out"; do [ -f "$f" ] && n=$((n + $(stat -c %s "$f" 2> /dev/null || echo 1))); done
   [ "$n" = 0 ] && [ $(( $(date +%s) - SP_T0 )) -lt 15 ]
 }
+exit_status() {   # restart option: the server's exit status, as the supervisor wrote it in logs/server-exit.txt
+  local i w
+  for i in $(seq 1 30); do
+    read -r -a w < "$LOGS/server-exit.txt" 2> /dev/null && [ "${w[0]:-}" = "$SP" ] && { echo "${w[1]}"; return; }
+    sleep 0.1
+  done
+  echo unknown
+}
 not_started_message() {
   local st=0
+  if [ "$RESTART_N" -gt 0 ]; then st="$(exit_status)"; else
   wait "$SP" 2> /dev/null; st=$?
+  fi
   echo "the process did not start (log 0 bytes, it stopped at once, exit status $st)"
   if [ "$st" = 132 ]; then
     if [ "$CPU_LIB" = avx ]; then echo "  132 = illegal instruction: the AVX library is in use, so this CPU lacks AVX or F16C."
@@ -550,6 +721,11 @@ retry_mtp() {   # retry_mtp <why>: returns only when no retry applies
   [ "$SET_DFLASH_UB" = 1 ] && unset LLAMA_DFLASH_DRAFT_UBATCH
   [ "$SET_AHEAD" = 1 ] && unset GGML_CUDA_KV_TIER_STAGING_AHEAD
   [ "$SET_VERIFY" = 1 ] && unset LLAMA_SPEC_VERIFY_MAX_ROWS
+  if [ "$RESTART_N" -gt 0 ]; then
+    # restart option: the supervisor has written server-exit.txt; the retry start deletes it, which tells the
+    # supervisor that this is the DFlash2 -> MTP retry (its line in restart.log says so)
+    for i in $(seq 1 100); do [ -f "$LOGS/server-exit.txt" ] && break; sleep 0.1; done
+  fi
   exec env KINTSUGI_DRAFT=mtp KINTSUGI_DFLASH_RETRIED=1 bash "$ROOT/start-server.sh" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
 }
 if [ $WAIT = 0 ]; then
@@ -606,6 +782,7 @@ for i in $(seq 1 150); do
     if grep -q 'memory_guard: spill' "$LOG" 2> /dev/null; then
       echo "SPILL  the engine reports GPU memory in system RAM: start again with a larger KINTSUGI_MARGIN (now $MARGIN) or fewer KINTSUGI_CELLS (now $CELLS)."
     fi
+    [ "$RESTART_N" -gt 0 ] && write_atomic "$LOGS/supervisor.ready" "$(iso_time)"   # restarts from now on
     echo "ready  http://127.0.0.1:$PORT/v1"
     exit 0
   fi
