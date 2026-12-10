@@ -5,9 +5,7 @@ the same for every version below: when a new bundle comes out, download only the
 [Releases page](https://github.com/professorpalmer/Kintsugi-27B/releases) also has the engine source
 (`Kintsugi-27B-v1-engine-src-c07efbec5.tar.gz`, sha256 `0e8f2a1c3c293ce83ca9892e2ba61a3b3beaaa8870ecc907f2a047092d6391b7`).
 
-## v1.2.6 (YYYY-MM-DD)
-
-<!-- SLOT RELEASE-DATE: the release step writes the date above and deletes this line. -->
+## v1.2.6 (2026-12-10)
 
 - The same model file (sha256 `0510bae8...`), layer, templates and defaults as v1.2.5 (the default window stays
   262,144), except the two launcher changes below. Engine `be2a9829d` = `4006ce3f7` + two changes of sb32445 (engine
