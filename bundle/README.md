@@ -217,8 +217,9 @@ How the answers felt (long-document answers, chat after a restart, code, tools):
     slot, 53 prompts, 4,444 generated tokens, one run for each case. Machine 1: the v1.2.5 launcher with the limit set
     by hand. Machine 2: the new Linux launcher; with no value set by hand, it set the limit. On both machines, each
     draft check batch had at most 3 tokens, and all generated tokens were equal to the output with drafting off, with
-    MTP + lookup and with DFlash2. A value of 33 set by hand was kept. Not tested: Windows on a Turing card, a 12 GB
-    card (the tiered K/V cache), more than one slot.
+    MTP + lookup and with DFlash2. A value of 33 set by hand was kept. Windows on a Turing card: launcher dry-run tests
+    only (the limit is set and the `verify` line is shown), not a run on a card. Not tested: a 12 GB card (the tiered
+    K/V cache), more than one slot.
   - With the limit, the output with drafting off is the same as in v1.2.5, and the output with drafting is equal to it.
     So on these cards the default output (drafting on) can be different from the v1.2.5 default output (in our first
     test, 9 of 53 answers had at least one other token). The new default output is the output that v1.2.5 gives with
@@ -233,7 +234,7 @@ How the answers felt (long-document answers, chat after a restart, code, tools):
   - To go back to the v1.2.5 limit: `$env:LLAMA_SPEC_VERIFY_MAX_ROWS = '33'` before the start. Then drafting checks up
     to 33 tokens in one batch (MTP + lookup) or 8 (DFlash2), as in v1.2.5, and the output with drafting can be
     different from the output without drafting. The fidelity is the same (our Turing KL check). A value that you set
-    is kept (`0` removes every limit, also the 33-token limit of v1.2.5).
+    is kept: 33 = the v1.2.5 limit, 0 = no limit (`0` removes every limit, also the 33-token limit of v1.2.5).
 
 ## Files in this folder
 

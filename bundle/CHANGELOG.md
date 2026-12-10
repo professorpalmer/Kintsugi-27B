@@ -5,7 +5,28 @@ the same for every version below: when a new bundle comes out, download only the
 [Releases page](https://github.com/professorpalmer/Kintsugi-27B/releases) also has the engine source
 (`Kintsugi-27B-v1-engine-src-c07efbec5.tar.gz`, sha256 `0e8f2a1c3c293ce83ca9892e2ba61a3b3beaaa8870ecc907f2a047092d6391b7`).
 
-## Unreleased
+## v1.2.6 (YYYY-MM-DD)
+
+<!-- SLOT RELEASE-DATE: the release step writes the date above and deletes this line. -->
+
+- The same model file (sha256 `0510bae8...`), layer, templates and defaults as v1.2.5 (the default window stays
+  262,144), except the two launcher changes below. Engine `be2a9829d` = `4006ce3f7` + two changes of sb32445 (engine
+  pull requests #4 and #6, their authorship kept). Changed engine files: Windows `ggml-cuda.dll` (the new code), and
+  `ggml-base.dll`, `llama-common.dll`, `llama-server-impl.dll` (only the commit text, the build number and link
+  timestamps changed in these three); Linux <!-- SLOT L1: the Linux files that changed, from the box build -->. All
+  other engine files are the v1.2.5 files. `llama-server --version` prints `build 10874, commit be2a9829d`.
+- **Fewer warning lines in the server log (engine pull request #4, sb32445).** With K/V cells in system RAM and the
+  look-ahead on (`GGML_CUDA_KV_TIER_STAGING_AHEAD`), the engine wrote its look-ahead warning again and again. Now it
+  writes it once per process and state. In our check (MTP + lookup, 16,384 K/V cells in VRAM, look-ahead 16, one
+  40,000-token chat on our RTX 4070 12 GB, Windows): 733 lines with v1.2.5, 2 lines with v1.2.6, the same 3 answers
+  and the same 64 probe tokens.
+- **Opt-in: `GGML_ESCHA_GEMV_FAST=1` (engine pull request #6, sb32445).** Another GEMV kernel path for decode. The
+  launchers do not set it. In our check on the RTX 4070 12 GB (Windows, 50 reference prompts) the output was the
+  same: with drafting off, the tokens and the top-10 log-probs were bit-equal on all 4,268 steps; with drafting on
+  (the launcher defaults), the tokens of all 50 answers were equal. With the setting off, the old GEMV kernels compile
+  to the same GPU code as in v1.2.5 for every card type of the release (our check of the PTX; only symbol numbers,
+  comments and the source line number of an empty kernel stub differ).
+  <!-- SLOT SPEED: a number only from the release speed check, with the words "stock memory clock"; else delete. -->
 
 - **Restart after a crash: a new option, off by default (launchers only; issue #42).** `KINTSUGI_RESTART=N`, N = 1 to
   5 (Windows also `-Restart N`): when the server stops after it was ready, a helper process (the launcher script
@@ -24,8 +45,9 @@ the same for every version below: when a new bundle comes out, download only the
   stops the start with a usage line (exit 2).
 - With the option not set or 0, nothing changes: the same output, the same server command line and environment, no
   new file in `logs/`.
-- Tests so far: on the CPU only, with a test program in place of the server (Windows PowerShell 5.1, and the Linux
-  launcher under Git Bash on Windows). Not tested yet: a real server on a GPU, and real Linux.
+- Tests: on the CPU, with a test program in place of the server (Windows PowerShell 5.1, and the Linux launcher under
+  Git Bash on Windows). <!-- SLOT R2: the restart test with a real server on the RTX 4070 (Windows). -->
+  <!-- SLOT R2-L: the restart test with a real server on Linux. -->
 
 - **Turing cards: a draft check limit, so that drafting does not change the output (launchers only).** On cards with
   compute capability 7.5 (RTX 20, GTX 16, TITAN RTX, Quadro RTX, T4) the engine computes a batch of 4 or more tokens
@@ -40,8 +62,9 @@ the same for every version below: when a new bundle comes out, download only the
   slot, 53 prompts, 4,444 generated tokens, one run for each case: the v1.2.5 launcher with the limit set by hand,
   and the new Linux launcher (with no value set by hand, it set the limit). Each draft check batch had at most 3
   tokens, and all generated tokens were equal to the output with drafting off (MTP + lookup and DFlash2). A value of
-  33 set by hand was kept. Not tested: Windows on a Turing card, a 12 GB card (the tiered K/V cache), more than one
-  slot. The limit needs one slot (`-np 1`, the default).
+  33 set by hand was kept. Windows on a Turing card: launcher dry-run tests only (the limit is set and the `verify`
+  line is shown), not a run on a card. <!-- SLOT W0-T: the Windows dry-run record. --> Not tested: a 12 GB card (the
+  tiered K/V cache), more than one slot. The limit needs one slot (`-np 1`, the default).
 - With the limit, the output with drafting off is the same as in v1.2.5, and the output with drafting is equal to
   it. So on these cards the default output (drafting on) can be different from the v1.2.5 default output (in our
   first test, 9 of 53 answers had at least one other token).
@@ -49,7 +72,11 @@ the same for every version below: when a new bundle comes out, download only the
   261 s / 311 s with the v1.2.5 limit; DFlash2 337 s / 420 s with the limit, 370 s with the v1.2.5 limit (machine 1).
   Two drafting-off runs were 6 % apart on machine 1 and 19 % apart on machine 2, so differences of less than about
   20 % can be run-to-run differences. For the v1.2.5 limit, set `LLAMA_SPEC_VERIFY_MAX_ROWS=33` (then the output
-  with drafting can be different again). `0` removes every limit, also the 33-token limit of v1.2.5.
+  with drafting can be different again). 33 = the v1.2.5 limit, 0 = no limit (`0` removes every limit, also the
+  33-token limit of v1.2.5).
+
+- AMD cards: the Linux bundles for AMD cards are a separate download of this release (amd-v1.1). For Windows on AMD
+  cards, amd-v1.0 stays the download.
 
 ## v1.2.5 (2026-11-30)
 

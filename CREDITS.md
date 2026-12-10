@@ -59,6 +59,9 @@ Kintsugi-27B stands on a lot of other people's work. If we missed you, tell us a
 - **sb32445**: two engine speed settings (Kintsugi-27B issue #32), in the engine since v1.2.5 with their authorship
   kept: the K/V look-ahead for the cells in system RAM (`GGML_CUDA_KV_TIER_STAGING_AHEAD`, on by default in the
   launcher with the DFlash2 drafter) and the split GEMV for chosen output widths (`GGML_ESCHA_GEMV_SPLIT_OC`, opt-in).
+  In v1.2.6, two more of their changes (pull requests #4 and #6 of the engine fork, authorship kept): the look-ahead
+  warning lines of the tiered K/V cache come once per process and state, not again and again; and
+  `GGML_ESCHA_GEMV_FAST=1`, an opt-in GEMV kernel path, with the same output bits in our check on an RTX 4070.
 
 ## Drafting
 
@@ -146,6 +149,8 @@ measurements.
 - **Killy (NetSphere lab)**: the voxel-pagoda prompt behind our bad-token check, and the independent test
   (2026-11-27) that found broken answers with the DFlash2 drafter and more than one request on one server (17 of
   1,164 answers at 10 requests per server, 0 with one request or with the drafter off). It led to the v1.2.2 fix (#25).
+- **RaZieLRaH**: the report of a server that stopped five times with error 0xC0000409 on an RTX 5070 Ti laptop (#42),
+  which led to the restart option of v1.2.6 (`KINTSUGI_RESTART`).
 - **HoboStank**: the Hermes Agent section of the harness guide (#41) and the
   [hermes-local-27b](https://github.com/HoboStank/hermes-local-27b) installer it links (pinned to tag v1.0.0). The
   plain model is the default entry; the refusal-vector entry is opt-in. Tested through Hermes on an RTX 5090: the

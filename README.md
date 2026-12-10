@@ -41,7 +41,7 @@ prompts, a fresh server for each depth. Every test and setting: [benchmarks/READ
 **RTX 3060 12 GB (Debian 13), measured by Doğukan Ürker** ([@DogukanUrker](https://github.com/DogukanUrker),
 [#15](https://github.com/professorpalmer/Kintsugi-27B/issues/15)): 11.6 GB at every depth, no spill. Decode 33.2 /
 31.6 / 25.6 / 16.8 tok/s (41.5 short). First read of 245k: 265 tok/s (922 s). HumanEval 161, 160 and 161 / 164 in three
-runs. His own needles and code copies: all correct at 117k, 245k and 258k. That card has about half the memory
+runs. Their own needles and code copies: all correct at 117k, 245k and 258k. That card has about half the memory
 bandwidth of the RTX 4070, so decode is about half as fast. 16 GB of system RAM was enough with other programs closed.
 
 ## How we guard against overfitting
@@ -79,7 +79,7 @@ picks the matching CPU library by itself, v1.2.1). Full guide: [bundle/README.md
 - **Saved chats** go to `slots`, up to 20 GB by default (`KINTSUGI_SLOT_CACHE_GB`). Move them with
   `KINTSUGI_SLOT_SAVE_PATH`. Turn saving off with `KINTSUGI_LAYER=0`.
 
-**Linux (x86_64):** download `Kintsugi-27B-v1.2.5-linux-x86_64.tar.gz` from Releases, unpack it with `tar -xzf`, put the
+**Linux (x86_64):** download `Kintsugi-27B-v1.2.6-linux-x86_64.tar.gz` from Releases, unpack it with `tar -xzf`, put the
 model in `models/` and run `./start-server.sh --wait`. Needs NVIDIA driver 570+ and glibc 2.34+ (Ubuntu 22.04 / 24.04),
 no other libraries. Guide: [bundle-linux/README.md](bundle-linux/README.md).
 

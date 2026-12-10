@@ -30,10 +30,10 @@ https://github.com/professorpalmer/Kintsugi-27B/issues.
 
 ## Download and start
 
-1. Download `Kintsugi-27B-v1.2.5-linux-x86_64.tar.gz` from the Releases page and unpack it:
+1. Download `Kintsugi-27B-v1.2.6-linux-x86_64.tar.gz` from the Releases page and unpack it:
 
    ```
-   tar -xzf Kintsugi-27B-v1.2.5-linux-x86_64.tar.gz
+   tar -xzf Kintsugi-27B-v1.2.6-linux-x86_64.tar.gz
    cd Kintsugi-27B
    ```
 
@@ -224,7 +224,7 @@ How the answers felt (long-document answers, chat after a restart, code, tools):
   - To go back to the v1.2.5 limit: `LLAMA_SPEC_VERIFY_MAX_ROWS=33 ./start-server.sh --wait`. Then drafting checks up
     to 33 tokens in one batch (MTP + lookup) or 8 (DFlash2), as in v1.2.5, and the output with drafting can be
     different from the output without drafting. The fidelity is the same (our Turing KL check). A value that you set
-    is kept (`0` removes every limit, also the 33-token limit of v1.2.5).
+    is kept: 33 = the v1.2.5 limit, 0 = no limit (`0` removes every limit, also the 33-token limit of v1.2.5).
 - Tested with an RTX 4070 on Ubuntu 22.04 (drivers 580.178 and 595.91) and 24.04 (driver 615.71). The fallback for
   570 drivers was tested on an RTX 2080 Ti (driver 570.133). v1.1.1 was also started on a machine with only the NVIDIA
   driver installed (Ubuntu 22.04.5, driver 575.51.03, RTX 4060 Ti 16 GB, no CUDA toolkit, no NCCL: it starts and passes the release
