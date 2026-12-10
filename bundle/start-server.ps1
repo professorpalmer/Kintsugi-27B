@@ -58,10 +58,10 @@
 #                          7.5: RTX 20, GTX 16, TITAN RTX, Quadro RTX, T4) with drafting on, so that the output with
 #                          drafting is equal to the output without drafting (issue #44); not set on other cards. Your
 #                          value wins (33 = the v1.2.5 limit; 0 = no limit)
-#   KINTSUGI_RESTART       0 or not set (default) = off. 1 to 5 = when the server stops after "ready" (a crash), start it
-#                          again, at most this many times in total for one launcher start (also -Restart N; -Restart
-#                          wins). A hidden supervisor process (this script) starts the server and reads its exit code.
-#                          Log: logs\restart.log. stop.ps1 stops the supervisor too. With or without -Wait: restarts
+#   KINTSUGI_RESTART       0 or not set (default) = off. 1 to 5 = when the server stops after "ready" (a crash: any exit
+#                          code but 0), start it again, at most this many times in total for one launcher start (also
+#                          -Restart N; -Restart wins). A hidden supervisor process (this script) starts the server and
+#                          reads its exit code. Log: logs\restart.log. stop.ps1 stops the supervisor too. With or without -Wait: restarts
 #                          start when the server is ready (with -Wait: at the "ready" line; without: when the server
 #                          answers on 127.0.0.1 after this script has ended). A stop before that is not restarted
 param([int]$Port = 8080, [string]$Effort = '', [string]$ToolRules = '', [switch]$Wait, [switch]$DryRun, [string]$Restart = '', [string]$Supervise = '')
@@ -96,6 +96,28 @@ function Write-FileAtomic([string]$Path, [string]$Text) {
     Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue
     [IO.File]::WriteAllText($Path, $Text, $enc)
 }
+# the state file is UTF-8 (Write-FileAtomic): read it as UTF-8 (Windows PowerShell 5.1 reads a file with no BOM as ANSI)
+function Read-State([string]$Path) { [IO.File]::ReadAllText($Path, (New-Object Text.UTF8Encoding $false)) | ConvertFrom-Json }
+# The driver frees the memory of a stopped process a moment later: wait (up to 20 s) until nvidia-smi memory.used is at
+# most the value before the server start + 64 MiB. Returns the seconds waited and the last memory.used.
+function Wait-GpuFree([int]$BaseMiB) {
+    $u = -1
+    for ($i = 0; $i -lt 20; $i++) {
+        $u = [int]((& nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) | Select-Object -First 1)
+        if ($u -le $BaseMiB + 64) { break }
+        Start-Sleep 1
+    }
+    @($i, $u)
+}
+# A driver too old for CUDA 13 (or no CUDA device) does not stop the engine: it runs on the CPU, very slowly, and still
+# answers. Returns the stop message when the server log shows that, else $null.
+function Get-NoGpuMessage($LogPath) {
+    if (-not (Test-Path $LogPath)) { return $null }
+    if (Select-String -Path $LogPath -SimpleMatch -Pattern 'failed to initialize CUDA', 'no usable GPU found' -Quiet) {
+        return "the engine could not use the GPU (see $LogPath): update the NVIDIA driver to 580 or newer"
+    }
+    $null
+}
 function Format-ExitCode([int]$Code) { if ($Code -lt 0) { '0x{0:X8}' -f $Code } else { "$Code" } }
 function ConvertFrom-ExitCode([string]$Text) {
     if ($Text -match '^0x([0-9A-Fa-f]{1,8})$') { return [BitConverter]::ToInt32([BitConverter]::GetBytes([Convert]::ToUInt32($Matches[1], 16)), 0) }
@@ -109,24 +131,38 @@ function Invoke-Supervisor([string]$StateFile) {
     function Write-RLog($t) { [IO.File]::AppendAllText($rlog, "$(Get-IsoTime) $t`r`n", $enc) }
     function Write-SLog($t) { try { [IO.File]::AppendAllText($slog, "$(Get-IsoTime) $t`r`n", $enc) } catch { } }
     try {
-        $st = Get-Content -Raw -LiteralPath $StateFile | ConvertFrom-Json
+        $st = Read-State $StateFile
         $t0 = (Get-Process -Id $PID).StartTime
         foreach ($pr in @($st.env.PSObject.Properties)) { [Environment]::SetEnvironmentVariable($pr.Name, $(if ($null -eq $pr.Value) { $null } else { [string]$pr.Value })) }
         $N = [int]$st.restarts; $exe = [string]$st.program; $bin = Split-Path -Parent $exe; $log = [string]$st.log
         $stopF = Join-Path $logs 'restart.stop'; $readyF = Join-Path $logs 'supervisor.ready'
         $exitF = Join-Path $logs 'server-exit.txt'; $pidF = Join-Path $logs 'server.pid'
         $ReadyS = 300; $t = [Environment]::GetEnvironmentVariable('KINTSUGI_TEST_RESTART_READY_S'); if ("$t" -match '^\d+$') { $ReadyS = [int]$t }
+        # test hook: wait this many seconds between the first server start and the server.pid write
+        $hook = @{ delay = 0 }; $t = [Environment]::GetEnvironmentVariable('KINTSUGI_TEST_RESTART_PID_DELAY_S'); if ("$t" -match '^\d+$') { $hook.delay = [int]$t }
         Write-SLog "supervisor pid $PID, state file $StateFile"
         function Start-Srv {
             $sp = Start-Process -FilePath $exe -ArgumentList $st.args -WorkingDirectory $bin `
                 -RedirectStandardOutput ($log + '.out') -RedirectStandardError $log -WindowStyle Hidden -PassThru
             $null = $sp.Handle   # Windows PowerShell 5.1 keeps the exit code of a -PassThru process only when its handle was read
+            if ($hook.delay -gt 0) { Start-Sleep -Seconds $hook.delay; $hook.delay = 0 }
             Write-FileAtomic $pidF "$($sp.Id)`r`n"
             $sp
         }
-        # the state file is still the one of this supervisor (a new manual launcher start deletes it)
-        function Test-Ours {
-            try { return ((Get-Content -Raw -LiteralPath $StateFile -ErrorAction Stop | ConvertFrom-Json).id -eq $st.id) } catch { return $false }
+        # The state file is still the one of this supervisor (a new manual launcher start deletes it and writes a new
+        # one). A file that is there with another id: replaced. A file that is missing or cannot be read (a short lock by a
+        # sync or scan program): replaced only after 3 checks in a row. -Tries 3 checks up to 3 times, 0.5 s apart.
+        $ours = @{ miss = 0 }
+        function Test-Ours([int]$Tries = 1) {
+            for ($i = 0; $i -lt $Tries; $i++) {
+                $id = $null
+                try { $id = (Read-State $StateFile).id } catch { }
+                if ($null -ne $id) { $ours.miss = 0; return ($id -eq $st.id) }
+                $ours.miss++
+                if ($ours.miss -ge 3) { return $false }
+                if ($i + 1 -lt $Tries) { Start-Sleep -Milliseconds 500 }
+            }
+            $true
         }
         function Test-LauncherAlive { $l = Get-Process -Id ([int]$st.launcher_pid) -ErrorAction SilentlyContinue; [bool]($l -and $l.StartTime -le $t0) }
         function Write-ExitFile($sp) {
@@ -181,8 +217,11 @@ function Invoke-Supervisor([string]$StateFile) {
             }
             Write-RLog "server exit code $code (read by the parent process)"
             if (Test-Path -LiteralPath $stopF) { Write-RLog 'no restart: stopped by stop.ps1'; return }
+            # only a crash is restarted: exit code 0 is a clean stop. (Exit code 1 is restarted: Task Manager "End task"
+            # gives 1 too, and Windows cannot tell it from an error exit. Stop with stop.ps1.)
+            if ($code -eq '0') { Write-RLog "exit code ${code}: a clean stop, no restart"; return }
             if ($k -ge $N) { Write-RLog "restart limit reached ($N)"; return }
-            if (-not (Test-Ours)) { Write-RLog 'no restart: the state file was replaced by a new launcher start'; return }
+            if (-not (Test-Ours 3)) { Write-RLog 'no restart: the state file was replaced by a new launcher start'; return }
             $left = @(Get-Process llama-server -ErrorAction SilentlyContinue | Where-Object { $x = ''; try { $x = $_.Path } catch { }; $x -and $x.ToLower().StartsWith(($bin + '\').ToLower()) })
             if ($left.Count) { Write-RLog "no restart: a server of this folder still runs (pid $($left[0].Id))"; return }
             $bound = @(Get-NetTCPConnection -LocalPort $sport -State Listen -ErrorAction SilentlyContinue).Count -gt 0
@@ -194,10 +233,27 @@ function Invoke-Supervisor([string]$StateFile) {
             $k++
             $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
             $kept = Join-Path $logs "server-stop-$k-$stamp.log"
+            # keep the stopped server's logs: rename them (20 tries); when a program holds the log open (a rename needs
+            # delete access), copy it; the new server then writes the file again
             foreach ($pair in @(@($log, $kept), @(($log + '.out'), ($kept + '.out')))) {
-                for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $pair[0]); $i++) {
-                    try { Move-Item -LiteralPath $pair[0] -Destination $pair[1] -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 250 }
+                if (-not (Test-Path -LiteralPath $pair[0])) { continue }
+                $how = ''; $err = ''
+                for ($i = 0; $i -lt 20; $i++) {
+                    try { Move-Item -LiteralPath $pair[0] -Destination $pair[1] -ErrorAction Stop; $how = 'renamed'; break } catch { $err = $_.Exception.Message; Start-Sleep -Milliseconds 250 }
                 }
+                if (-not $how) { try { Copy-Item -LiteralPath $pair[0] -Destination $pair[1] -ErrorAction Stop; $how = 'copied' } catch { $err = $_.Exception.Message } }
+                $from = Split-Path -Leaf $pair[0]; $to = Split-Path -Leaf $pair[1]
+                if ($how -eq 'renamed') { Write-RLog "log kept: $from renamed to $to" }
+                elseif ($how) { Write-RLog "log kept: $from copied to $to (the rename failed: $err)" }
+                else { Write-RLog "log not kept: $from ($err); the restarted server writes a new $from" }
+            }
+            # the driver frees the stopped server's GPU memory a moment later (the same wait as the DFlash2 -> MTP retry)
+            if ($null -ne $st.smi_used_mib) {
+                try {
+                    $w = Wait-GpuFree ([int]$st.smi_used_mib)
+                    if ($w[0] -ge 20) { Write-RLog "GPU memory: still $($w[1]) MiB used after 20 s (before the server start: $($st.smi_used_mib) MiB); restart anyway" }
+                    else { Write-RLog "GPU memory: freed after $($w[0]) s ($($w[1]) MiB used, before the server start: $($st.smi_used_mib) MiB)" }
+                } catch { Write-RLog "GPU memory: no check (nvidia-smi: $($_.Exception.Message))" }
             }
             $p = Start-Srv
             Write-RLog "restart $k of ${N}: started (pid $($p.Id))"
@@ -213,6 +269,12 @@ function Invoke-Supervisor([string]$StateFile) {
                 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
                 $null = Write-ExitFile $p
                 Write-RLog "restart $k of ${N}: the start failed (not ready after $ReadyS s)"; return
+            }
+            # a server that runs on the CPU (no usable GPU, for example after a driver fault) answers too: not ready
+            if (Get-NoGpuMessage $log) {
+                Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+                $null = Write-ExitFile $p
+                Write-RLog "restart $k of ${N}: the start failed (no usable GPU, see $log): the server is stopped, no further restart"; return
             }
             Write-RLog "restart $k of ${N}: ready"
         }
@@ -275,32 +337,38 @@ function Start-Supervisor {
     foreach ($n in $Env0.Keys) { if ($null -eq [Environment]::GetEnvironmentVariable($n)) { $envAdd[$n] = $null } }
     $s = [ordered]@{ version = 1; id = [guid]::NewGuid().ToString(); root = $Root; program = (Join-Path $Bin 'llama-server.exe')
                      args = ($SrvArgs -join ' '); env = $envAdd; port = $Port; server_port = $ServerPort; log = $log
-                     restarts = $RestartN; launcher_pid = $PID; retry = [bool]$Retried; supervisor_pid = 0 }
+                     restarts = $RestartN; launcher_pid = $PID; retry = [bool]$Retried; supervisor_pid = 0; smi_used_mib = $SmiUsedMiB }
     Write-FileAtomic $state ($s | ConvertTo-Json -Depth 4)
-    $sup = Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass',
+    # the supervisor runs in the PowerShell program of this session (powershell.exe, or pwsh.exe under PowerShell 7), not
+    # in the host program (for example the PowerShell ISE)
+    $psExe = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' })
+    $sup = Start-Process -FilePath $psExe -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass',
         '-WindowStyle', 'Hidden', '-File', ('"' + $Self + '"'), '-Supervise', ('"' + $state + '"'))
+    $null = $sup.Handle   # an open handle keeps the pid from reuse (the stop below stops this process only)
     $script:SupProc = $sup
     $s.supervisor_pid = $sup.Id
     Write-FileAtomic $state ($s | ConvertTo-Json -Depth 4)
+    # wait for server.pid while the supervisor runs, up to 60 s (a cold start of PowerShell can take more than 10 s)
     $pidFile = Join-Path $logs 'server.pid'; $id = 0
-    for ($i = 0; $i -lt 100 -and -not $id; $i++) {
+    $limS = 60; $t = Pick 'TEST_RESTART_PID_S' ''; if ("$t" -match '^\d+$') { $limS = [int]$t }   # test hook
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $id) {
         $t = "$(Get-Content -Raw -LiteralPath $pidFile -ErrorAction SilentlyContinue)".Trim()
-        if ($t -match '^\d+$') { $id = [int]$t } else { Start-Sleep -Milliseconds 100 }
+        if ($t -match '^\d+$') { $id = [int]$t; break }
+        if ($sup.HasExited -or $sw.Elapsed.TotalSeconds -ge $limS) { break }
+        Start-Sleep -Milliseconds 100
     }
     if (-not $id) {
-        Stop-Process -Id $sup.Id -Force -ErrorAction SilentlyContinue
-        Write-Host "supervisor did not start the server (log: $(Join-Path $logs 'supervisor.log'))"; exit 1
+        # no server pid: stop the supervisor and every server of this folder (the supervisor can have started one)
+        try { [IO.File]::WriteAllText((Join-Path $logs 'restart.stop'), "start-server.ps1`r`n", (New-Object Text.UTF8Encoding $false)) } catch { }
+        if (-not $sup.HasExited) { Stop-Process -Id $sup.Id -Force -ErrorAction SilentlyContinue; try { $sup.WaitForExit(10000) | Out-Null } catch { } }
+        foreach ($q in @(Get-Process llama-server -ErrorAction SilentlyContinue)) {
+            $x = ''; try { $x = $q.Path } catch { }
+            if ($x -and $x.ToLower().StartsWith(($Bin + '\').ToLower())) { Stop-Process -Id $q.Id -Force -ErrorAction SilentlyContinue; try { $q.WaitForExit(15000) | Out-Null } catch { } }
+        }
+        Write-Host "supervisor did not start the server in $limS s (log: $(Join-Path $logs 'supervisor.log')); the server and the supervisor of this folder are stopped. To start without the restart option, set KINTSUGI_RESTART=0"; exit 1
     }
     New-ServerView $id (Join-Path $logs 'server-exit.txt')
-}
-# A driver too old for CUDA 13 (or no CUDA device) does not stop the engine: it runs on the CPU, very slowly, and still
-# answers. Returns the stop message when the server log shows that, else $null.
-function Get-NoGpuMessage($LogPath) {
-    if (-not (Test-Path $LogPath)) { return $null }
-    if (Select-String -Path $LogPath -SimpleMatch -Pattern 'failed to initialize CUDA', 'no usable GPU found' -Quiet) {
-        return "the engine could not use the GPU (see $LogPath): update the NVIDIA driver to 580 or newer"
-    }
-    $null
 }
 # The server stopped during the load: stop the layer too (no layer with no server behind it), print the last lines of the
 # server log, exit 1. A server that stopped at once with an empty log never ran (a Windows loader or CPU fault): then
@@ -329,8 +397,18 @@ function Stop-LoadFailed {
     Get-Content -LiteralPath $log -Tail 3 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $_" }
     exit 1
 }
+# Stop a process of this start. With the restart option the server is not a child of the launcher (the launcher has its
+# pid only): stop it only when that pid is still a llama-server of this folder's bin with the same start time.
+function Stop-Ours($x) {
+    if ($script:RestartN -gt 0 -and $x.PSObject.Properties['ExitFile']) {
+        $q = Get-Process -Id $x.Id -ErrorAction SilentlyContinue
+        $path = ''; $t = $null; try { $path = $q.Path; $t = $q.StartTime } catch { }
+        if (-not $q -or -not $path -or -not $path.ToLower().StartsWith(($script:Bin + '\').ToLower()) -or $t -ne $x.StartTime) { return }
+    }
+    Stop-Process -Id $x.Id -Force -ErrorAction SilentlyContinue
+}
 function Stop-NoGpu($Message) {
-    if ($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+    if ($p) { Stop-Ours $p }
     if ($lp) { Stop-Process -Id $lp.Id -Force -ErrorAction SilentlyContinue }
     Write-Host $Message
     exit 1
@@ -589,14 +667,10 @@ function Test-MtpRetry($why) {
     @(Select-String -Path $script:log -Pattern 'out of memory|cudaMalloc|failed to allocate|CUDA error|error|failed|abort' -ErrorAction SilentlyContinue) |
         Select-Object -Last 6 | ForEach-Object { Write-Host "  log  $($_.Line.Trim())" }
     foreach ($x in @($script:lp, $script:p)) {
-        if ($x -and -not $x.HasExited) { Stop-Process -Id $x.Id -Force -ErrorAction SilentlyContinue; try { $x.WaitForExit(30000) | Out-Null } catch { } }
+        if ($x -and -not $x.HasExited) { Stop-Ours $x; try { $x.WaitForExit(30000) | Out-Null } catch { } }
     }
     # the driver frees the memory of a stopped process a moment later; the cell count of the retry reads the free VRAM
-    for ($i = 0; $i -lt 20; $i++) {
-        $u = [int]((& nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) | Select-Object -First 1)
-        if ($u -le $script:SmiUsedMiB + 64) { break }
-        Start-Sleep 1
-    }
+    $null = Wait-GpuFree $script:SmiUsedMiB
     if ($script:SetDflashUb) { Remove-Item Env:LLAMA_DFLASH_DRAFT_UBATCH -ErrorAction SilentlyContinue }
     if ($script:SetAhead) { Remove-Item Env:GGML_CUDA_KV_TIER_STAGING_AHEAD -ErrorAction SilentlyContinue; $script:SetAhead = $false }
     if ($script:SetVerify) { Remove-Item Env:LLAMA_SPEC_VERIFY_MAX_ROWS -ErrorAction SilentlyContinue; $script:SetVerify = $false }
@@ -1008,7 +1082,7 @@ function Test-MtpRetry($why) {
                         Select-Object -Last 6 | ForEach-Object { Write-Host "  log  $($_.Line.Trim())" }
                     if ($Oom) { Write-Host "VRAM   the server is short of VRAM with DFlash2 (out of memory). To fix it: $LowerLine." }
                     foreach ($x in @($lp, $p)) {
-                        if ($x -and -not $x.HasExited) { Stop-Process -Id $x.Id -Force -ErrorAction SilentlyContinue; try { $x.WaitForExit(30000) | Out-Null } catch { } }
+                        if ($x -and -not $x.HasExited) { Stop-Ours $x; try { $x.WaitForExit(30000) | Out-Null } catch { } }
                     }
                     Write-Host "stopped: the server is not ready (the server and the layer are stopped)"; exit 1
                 }

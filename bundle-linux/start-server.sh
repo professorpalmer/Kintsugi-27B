@@ -56,9 +56,10 @@
 #                          7.5: RTX 20, GTX 16, TITAN RTX, Quadro RTX, T4) with drafting on, so that the output with
 #                          drafting is equal to the output without drafting (issue #44); not set on other cards. Your
 #                          value wins (33 = the v1.2.5 limit; 0 = no limit)
-#   KINTSUGI_RESTART       0 or not set (default) = off. 1 to 5 = when the server stops after "ready" (a crash), start it
-#                          again, at most this many times in total for one launcher start. A supervisor process (this
-#                          script, in its own session) starts the server and reads its exit code. Log: logs/restart.log.
+#   KINTSUGI_RESTART       0 or not set (default) = off. 1 to 5 = when the server stops after "ready" (a crash: any exit
+#                          status but 0, 130 and 143), start it again, at most this many times in total for one launcher
+#                          start. A supervisor process (this script, in its own session) starts the server and reads its
+#                          exit code. Log: logs/restart.log.
 #                          stop.sh stops the supervisor too. With or without --wait: restarts start when the server
 #                          is ready (with --wait: at the "ready" line; without: when the server answers on 127.0.0.1
 #                          after this script has ended). A stop before that is not restarted
@@ -96,8 +97,29 @@ done
 # ---- file of the restart option.
 iso_time() { date +%Y-%m-%dT%H:%M:%S%:z; }
 write_atomic() { printf '%s\n' "$2" > "$1.$$.tmp" && mv -f "$1.$$.tmp" "$1"; }
-format_rc() {   # format_rc STATUS: an exit status, with the signal named when it is above 128
-  if [ "$1" -gt 128 ]; then echo "$1 (signal $(($1 - 128)), SIG$(kill -l $(($1 - 128)) 2> /dev/null || echo '?'))"; else echo "$1"; fi
+format_rc() {   # format_rc STATUS: an exit status, with the signal named for 129 to 192 when bash knows the signal
+  local s=""
+  if [ "$1" -gt 128 ] && [ "$1" -le 192 ] && s="$(kill -l $(($1 - 128)) 2> /dev/null)" && [ -n "$s" ]; then echo "$1 (signal $(($1 - 128)), SIG${s#SIG})"; else echo "$1"; fi
+}
+proc_start() {   # proc_start PID: the start time of a process (field 22 of /proc/PID/stat), empty when it is gone or a zombie
+  local s; s="$(cat "/proc/$1/stat" 2> /dev/null)" || return 0
+  s="${s##*) }"; set -- $s; [ "${1:-}" = Z ] && return 0; echo "${20:-}"
+}
+# The driver frees the memory of a stopped process a moment later: wait (up to 20 s) until nvidia-smi memory.used is at
+# most BASE + 64 MiB. gpu_free_wait BASE sets GPU_WAITED (seconds) and GPU_USED (MiB).
+gpu_free_wait() {
+  local i u=""; GPU_WAITED=0
+  for i in $(seq 1 20); do
+    u=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1 | tr -dc '0-9')
+    [ -n "$u" ] && [ "$u" -le $(($1 + 64)) ] && break; sleep 1; GPU_WAITED=$((GPU_WAITED + 1))
+  done
+  GPU_USED="$u"
+}
+# A driver the runtime cannot use (or no CUDA device) does not stop the engine: it runs on the CPU, very slowly, and still
+# answers. no_gpu_message LOG prints the stop message when the server log shows that.
+no_gpu_message() {
+  [ -f "$1" ] && grep -q -F -e 'failed to initialize CUDA' -e 'no usable GPU found' "$1" \
+    && echo "the engine could not use the GPU (see $1): update the NVIDIA driver to $MIN_DRIVER or newer"
 }
 json_str() { local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/\\r}"; s="${s//$'\n'/\\n}"; printf '"%s"' "$s"; }
 json_unstr() { local s="$1"; s="${s#\"}"; s="${s%\"}"; s="${s//\\\\/$'\001'}"; s="${s//\\\"/\"}"; s="${s//\\t/$'\t'}"; s="${s//\\r/$'\r'}"; s="${s//\\n/$'\n'}"; s="${s//$'\001'/\\}"; printf '%s' "$s"; }
@@ -106,26 +128,37 @@ state_get() {   # state_get FILE KEY: one value of the state file (written by wr
   l="${l#*\": }"; l="${l%,}"; json_unstr "$l"
 }
 supervise() {   # supervise STATE_FILE: runs in the supervisor process
-  local STATE="$1" LOGS RLOG ID PROG SLOG N SPORT LPID RETRY BINDIR READY_S=300 k=0 SPID RC CODE why l d up stamp kept i
+  local STATE="$1" LOGS RLOG ID PROG SLOG N SPORT LPID LSTART RETRY BINDIR READY_S=300 k=0 SPID RC CODE why l d up stamp kept i
+  local CPORT USED0 PID_DELAY=0 MIN_DRIVER="" GPU_WAITED GPU_USED src dst how
   LOGS="$(dirname "$STATE")"; RLOG="$LOGS/restart.log"
   rlog() { echo "$(iso_time) $*" >> "$RLOG"; }
   ID="$(state_get "$STATE" id)"; PROG="$(state_get "$STATE" program)"; SLOG="$(state_get "$STATE" log)"
   N="$(state_get "$STATE" restarts)"; SPORT="$(state_get "$STATE" server_port)"; LPID="$(state_get "$STATE" launcher_pid)"
+  LSTART="$(state_get "$STATE" launcher_start)"; CPORT="$(state_get "$STATE" port)"; USED0="$(state_get "$STATE" used_mib)"
   RETRY="$(state_get "$STATE" retry)"; BINDIR="$(dirname "$PROG")"
   [[ "${KINTSUGI_TEST_RESTART_READY_S:-}" =~ ^[0-9]+$ ]] && READY_S=$KINTSUGI_TEST_RESTART_READY_S
+  # test hook: wait this many seconds between the first server start and the server.pid write
+  [[ "${KINTSUGI_TEST_RESTART_PID_DELAY_S:-}" =~ ^[0-9]+$ ]] && PID_DELAY=$KINTSUGI_TEST_RESTART_PID_DELAY_S
   local SARGS=()
   while IFS= read -r l; do SARGS+=("$(json_unstr "${l%,}")"); done < <(sed -n '/^  "args": \[$/,/^  \],$/p' "$STATE" | sed '1d;$d' | sed 's/^    //')
   echo "$(iso_time) supervisor pid $$, state file $STATE"
   ours() { [ -f "$STATE" ] && [ "$(state_get "$STATE" id)" = "$ID" ]; }
-  start_srv() { "$PROG" "${SARGS[@]}" > "$SLOG.out" 2> "$SLOG" < /dev/null & SPID=$!; write_atomic "$LOGS/server.pid" "$SPID"; }
+  start_srv() {
+    "$PROG" "${SARGS[@]}" > "$SLOG.out" 2> "$SLOG" < /dev/null & SPID=$!
+    [ "$PID_DELAY" -gt 0 ] && { sleep "$PID_DELAY"; PID_DELAY=0; }
+    write_atomic "$LOGS/server.pid" "$SPID"
+    # after a restart the launcher's logs/server-<port>.pid names the new server (the launcher wrote the first one)
+    [ "$k" -gt 0 ] && [ -n "$CPORT" ] && echo "$SPID" > "$LOGS/server-$CPORT.pid"
+  }
   exit_file() { wait "$SPID"; RC=$?; CODE="$(format_rc "$RC")"; write_atomic "$LOGS/server-exit.txt" "$SPID $CODE $(iso_time)"; }
   # Restarts are armed ("ready") when (a) the launcher wrote supervisor.ready (only with --wait: after its warm-up, VRAM
   # line and DFlash2 -> MTP retry), or (b) the launcher process has ended and the server answers
   # http://127.0.0.1:<server port>/health with 200 (GET only, no warm-up; the supervisor listens on nothing). No arming
   # while the launcher runs: the launcher can still stop the server itself (retry, failed warm-up). The retry start
-  # replaces the launcher by exec, so it keeps the launcher pid.
+  # replaces the launcher by exec, so it keeps the launcher pid and start time.
   local ARMED=0 NEXT=0
-  launcher_alive() { kill -0 "$LPID" 2> /dev/null && tr '\0' ' ' 2> /dev/null < "/proc/$LPID/cmdline" | grep -q 'start-server\.sh'; }
+  # the launcher is alive: its pid runs with the start time that the launcher wrote (any script name: a symlink works)
+  launcher_alive() { kill -0 "$LPID" 2> /dev/null && [ "$(proc_start "$LPID")" = "$LSTART" ]; }
   armed() {
     [ -f "$LOGS/supervisor.ready" ] && { rlog "restarts on: the launcher reported ready (--wait)"; return 0; }
     launcher_alive && return 1
@@ -162,6 +195,9 @@ supervise() {   # supervise STATE_FILE: runs in the supervisor process
     fi
     rlog "server exit code $CODE (read by the parent process)"
     [ -f "$LOGS/restart.stop" ] && { rlog "no restart: stopped by stop.sh"; return 0; }
+    # only a crash is restarted: 0 (normal end), 130 (SIGINT) and 143 (SIGTERM: kill, pkill) are a clean stop. 137
+    # (SIGKILL, also the out-of-memory killer) and all other codes are restarted
+    case "$RC" in 0|130|143) rlog "exit code ${CODE}: a clean stop, no restart"; return 0 ;; esac
     [ "$k" -ge "$N" ] && { rlog "restart limit reached ($N)"; return 0; }
     ours || { rlog "no restart: the state file was replaced by a new launcher start"; return 0; }
     for d in /proc/[0-9]*; do
@@ -173,8 +209,25 @@ supervise() {   # supervise STATE_FILE: runs in the supervisor process
     fi
     k=$((k + 1))
     stamp="$(date +%Y%m%d-%H%M%S)"; kept="$LOGS/server-stop-$k-$stamp.log"
-    [ -f "$SLOG" ] && mv -f "$SLOG" "$kept"
-    [ -f "$SLOG.out" ] && mv -f "$SLOG.out" "$kept.out"
+    # keep the stopped server's logs: rename them; when the rename fails, copy them
+    for src in "$SLOG" "$SLOG.out"; do
+      [ -f "$src" ] || continue
+      dst="$kept${src#"$SLOG"}"; how=""
+      if mv -f "$src" "$dst" 2> /dev/null; then how=renamed; elif cp -f "$src" "$dst" 2> /dev/null; then how=copied; fi
+      case "$how" in
+        renamed) rlog "log kept: $(basename "$src") renamed to $(basename "$dst")" ;;
+        copied) rlog "log kept: $(basename "$src") copied to $(basename "$dst") (the rename failed)" ;;
+        *) rlog "log not kept: $(basename "$src") (rename and copy failed); the restarted server writes a new $(basename "$src")" ;;
+      esac
+    done
+    # the driver frees the stopped server's GPU memory a moment later (the same wait as the DFlash2 -> MTP retry)
+    if [ -n "$USED0" ]; then
+      if command -v nvidia-smi > /dev/null; then
+        gpu_free_wait "$USED0"
+        if [ "$GPU_WAITED" -ge 20 ]; then rlog "GPU memory: still ${GPU_USED:-?} MiB used after 20 s (before the server start: $USED0 MiB); restart anyway"
+        else rlog "GPU memory: freed after $GPU_WAITED s ($GPU_USED MiB used, before the server start: $USED0 MiB)"; fi
+      else rlog "GPU memory: no check (no nvidia-smi)"; fi
+    fi
     start_srv
     rlog "restart $k of $N: started (pid $SPID)"
     up=0
@@ -187,6 +240,11 @@ supervise() {   # supervise STATE_FILE: runs in the supervisor process
     if [ $up = 0 ]; then
       kill -9 "$SPID" 2> /dev/null; exit_file
       rlog "restart $k of $N: the start failed (not ready after $READY_S s)"; return 0
+    fi
+    # a server that runs on the CPU (no usable GPU, for example after a driver fault) answers too: not ready
+    if [ -n "$(no_gpu_message "$SLOG")" ]; then
+      kill -9 "$SPID" 2> /dev/null; exit_file
+      rlog "restart $k of $N: the start failed (no usable GPU, see $SLOG): the server is stopped, no further restart"; return 0
     fi
     rlog "restart $k of $N: ready"
   done
@@ -312,15 +370,15 @@ if [ "$CPU_LIB" = avx ]; then
   echo "cpu    ${CPU_NAME:-this CPU}: $([ "$CPU_WANT" = avx ] && echo KINTSUGI_CPU=avx || echo "no AVX2 / FMA / BMI2"), so the engine uses its AVX + F16C CPU library (bin/cpu-avx/). The GPU does nearly all of the work; the speed is about the same."
 fi
 
-# A driver the runtime cannot use (or no CUDA device) does not stop the engine: it runs on the CPU, very slowly, and still
-# answers. no_gpu_message LOG prints the stop message when the server log shows that.
-no_gpu_message() {
-  [ -f "$1" ] && grep -q -F -e 'failed to initialize CUDA' -e 'no usable GPU found' "$1" \
-    && echo "the engine could not use the GPU (see $1): update the NVIDIA driver to $MIN_DRIVER or newer"
+SP=""; LP=""; SP_START=""
+# ours_pid PID: with the restart option the server is not a child of the launcher (the launcher has its pid only): it is
+# stopped only when that pid is still a llama-server of this folder's bin with the same start time. Else always true.
+ours_pid() {
+  [ "$RESTART_N" -gt 0 ] && [ "$1" = "$SP" ] || return 0
+  [ "$(readlink "/proc/$1/exe" 2> /dev/null)" = "$BIN/llama-server" ] && [ "$(proc_start "$1")" = "$SP_START" ]
 }
-SP=""; LP=""
 stop_no_gpu() {
-  [ -n "$SP" ] && kill -9 "$SP" 2> /dev/null
+  [ -n "$SP" ] && ours_pid "$SP" && kill -9 "$SP" 2> /dev/null
   [ -n "$LP" ] && kill -9 "$LP" 2> /dev/null
   echo "$1"
   exit 1
@@ -651,6 +709,8 @@ write_state() {   # write_state SUPERVISOR_PID: logs/restart-state.json, one key
     echo "  \"log\": $(json_str "$LOG"),"
     echo "  \"restarts\": $RESTART_N,"
     echo "  \"launcher_pid\": $$,"
+    echo "  \"launcher_start\": $(json_str "$(proc_start $$)"),"
+    echo "  \"used_mib\": $(json_str "$USED"),"
     echo "  \"retry\": $([ -n "${KINTSUGI_DFLASH_RETRIED:-}" ] && echo true || echo false),"
     echo "  \"supervisor_pid\": $1"
     echo "}"
@@ -658,22 +718,42 @@ write_state() {   # write_state SUPERVISOR_PID: logs/restart-state.json, one key
 }
 if [ "$RESTART_N" -gt 0 ]; then
   # DFlash2 -> MTP retry: the old supervisor writes its line and ends first
+  # is_sup PID START: PID is still a supervisor of this folder (command line) with that start time
+  is_sup() { [ -n "$2" ] && [ "$(proc_start "$1")" = "$2" ] && tr '\0' ' ' 2> /dev/null < "/proc/$1/cmdline" | grep -q -F -- "$ROOT/start-server.sh --supervise "; }
   OLD_SUP="$(state_get "$LOGS/restart-state.json" supervisor_pid 2> /dev/null)"
   if [ -n "$OLD_SUP" ] && [ "$OLD_SUP" != 0 ]; then
+    T_OLD="$(proc_start "$OLD_SUP")"
     for i in $(seq 1 75); do kill -0 "$OLD_SUP" 2> /dev/null || break; sleep 0.2; done
-    kill -9 "$OLD_SUP" 2> /dev/null
+    is_sup "$OLD_SUP" "$T_OLD" && kill -9 "$OLD_SUP" 2> /dev/null
   fi
   STATE_ID="$(date +%s%N)-$$-$RANDOM"
   write_state 0
   setsid bash "$ROOT/start-server.sh" --supervise "$LOGS/restart-state.json" < /dev/null >> "$LOGS/supervisor.log" 2>&1 &
   SUP=$!
   write_state "$SUP"
-  SP=""
-  for i in $(seq 1 100); do
+  # wait for server.pid while the supervisor runs, up to 60 s
+  SP=""; LIM_S=60; [[ "$(pick TEST_RESTART_PID_S '')" =~ ^[0-9]+$ ]] && LIM_S="$(pick TEST_RESTART_PID_S '')"   # test hook
+  T_SUP=""; T0_PID=$(date +%s)
+  while :; do
     SP="$(tr -dc '0-9' 2> /dev/null < "$LOGS/server.pid")"; [ -n "$SP" ] && break
+    T_SUP="$(proc_start "$SUP")"   # the last start time seen while it ran (the kill below checks it)
+    [ -n "$T_SUP" ] && [ $(( $(date +%s) - T0_PID )) -lt "$LIM_S" ] || break
     sleep 0.1
   done
-  if [ -z "$SP" ]; then kill -9 "$SUP" 2> /dev/null; echo "supervisor did not start the server (log: $LOGS/supervisor.log)"; exit 1; fi
+  if [ -z "$SP" ]; then
+    # no server pid: stop the supervisor and every server of this folder (the supervisor can have started one)
+    echo start-server.sh 2> /dev/null > "$LOGS/restart.stop"
+    is_sup "$SUP" "$T_SUP" && kill -9 "$SUP" 2> /dev/null
+    for d in /proc/[0-9]*; do
+      [ "$(readlink "$d/exe" 2> /dev/null)" = "$BIN/llama-server" ] || continue
+      kill "${d#/proc/}" 2> /dev/null
+      for i in $(seq 1 30); do kill -0 "${d#/proc/}" 2> /dev/null || break; sleep 0.5; done
+      kill -9 "${d#/proc/}" 2> /dev/null
+    done
+    echo "supervisor did not start the server in $LIM_S s (log: $LOGS/supervisor.log); the server and the supervisor of this folder are stopped. To start without the restart option, set KINTSUGI_RESTART=0"
+    exit 1
+  fi
+  SP_START="$(proc_start "$SP")"
 else
 setsid nohup "$BIN/llama-server" "${ARGS[@]}" > "$LOG.out" 2> "$LOG" < /dev/null &
 SP=$!
@@ -721,26 +801,23 @@ not_started_message() {
 }
 stop_both() {   # stop the server and the layer, then wait until they are gone
   local x i
-  for x in ${LP:-} $SP; do alive "$x" && kill "$x" 2> /dev/null; done
+  for x in ${LP:-} $SP; do alive "$x" && ours_pid "$x" && kill "$x" 2> /dev/null; done
   for i in $(seq 1 30); do alive "$SP" || { [ -n "${LP:-}" ] && alive "$LP"; } || break; sleep 1; done
-  for x in ${LP:-} $SP; do alive "$x" && kill -9 "$x" 2> /dev/null; done
+  for x in ${LP:-} $SP; do alive "$x" && ours_pid "$x" && kill -9 "$x" 2> /dev/null; done
 }
 # DFlash2 -> MTP, once: when DFlash2 was chosen automatically (KINTSUGI_DRAFT=auto) and the server stops during the load
 # or the warm-up request fails, keep that log, stop the server (and the layer) and start again with MTP + lookup
 # drafting. KINTSUGI_DRAFT=dflash fails instead. Only with --wait (the warm-up needs it).
 retry_mtp() {   # retry_mtp <why>: returns only when no retry applies
   [ "$MODE" = dflash ] && [ "$DRAFT_SET" = auto ] && [ -z "${KINTSUGI_DFLASH_RETRIED:-}" ] || return 0
-  local fail="${LOG%.log}.dflash-failed.log" i u
+  local fail="${LOG%.log}.dflash-failed.log" i
   cp -f "$LOG" "$fail" 2> /dev/null
   echo "note   DFlash2 start failed ($1): starting again once with MTP + lookup drafting (KINTSUGI_DRAFT=mtp skips DFlash2)."
   echo "       Please report it with your card, driver and the log $fail at https://github.com/professorpalmer/Kintsugi-27B/issues"
   grep -a -i -E "out of memory|cudaMalloc|failed to allocate|CUDA error|error|failed|abort" "$LOG" 2> /dev/null | tail -6 | cut -c1-240 | sed "s/^/  log  /"
   stop_both
   # the driver frees the memory of a stopped process a moment later; the cell count of the retry reads the free VRAM
-  for i in $(seq 1 20); do
-    u=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1 | tr -dc '0-9')
-    [ -n "$u" ] && [ "$u" -le $((USED + 64)) ] && break; sleep 1
-  done
+  gpu_free_wait "$USED"
   [ "$SET_DFLASH_UB" = 1 ] && unset LLAMA_DFLASH_DRAFT_UBATCH
   [ "$SET_AHEAD" = 1 ] && unset GGML_CUDA_KV_TIER_STAGING_AHEAD
   [ "$SET_VERIFY" = 1 ] && unset LLAMA_SPEC_VERIFY_MAX_ROWS

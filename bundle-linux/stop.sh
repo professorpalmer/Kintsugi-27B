@@ -14,17 +14,23 @@ LAYER="$ROOT/layer/bonsai_layer.py"
 #      by itself when it sees the marker (and logs it); after 5 s it is stopped. Then the servers and the layer.
 if [ -f "$ROOT/logs/restart-state.json" ]; then
   echo stop.sh 2> /dev/null > "$ROOT/logs/restart.stop"
-  sups=()
+  # a supervisor of this folder: its command line, and its start time (field 22 of /proc/PID/stat; not a zombie)
+  is_sup() { case "$(tr '\0' ' ' 2> /dev/null < "/proc/$1/cmdline")" in *"$ROOT/start-server.sh --supervise "*) return 0 ;; esac; return 1; }
+  start_of() { local s; s="$(cat "/proc/$1/stat" 2> /dev/null)" || return 0; s="${s##*) }"; set -- $s; [ "${1:-}" = Z ] && return 0; echo "${20:-}"; }
+  sups=(); starts=()
   for d in /proc/[0-9]*; do
     [ -r "$d/cmdline" ] || continue
-    cmd="$(tr '\0' ' ' 2> /dev/null < "$d/cmdline")"
-    case "$cmd" in *"$ROOT/start-server.sh --supervise "*) sups+=("${d#/proc/}") ;; esac
+    is_sup "${d#/proc/}" && { sups+=("${d#/proc/}"); starts+=("$(start_of "${d#/proc/}")"); }
   done
   for i in $(seq 1 25); do
     up=0; for s in ${sups[@]+"${sups[@]}"}; do kill -0 "$s" 2> /dev/null && up=1; done
     [ $up = 0 ] && break; sleep 0.2
   done
-  for s in ${sups[@]+"${sups[@]}"}; do kill -9 "$s" 2> /dev/null; done
+  # stop only a pid that is still this supervisor (a pid that became free in the wait can belong to a new process)
+  for i in ${sups[@]+"${!sups[@]}"}; do
+    s="${sups[i]}"
+    [ -n "${starts[i]}" ] && [ "$(start_of "$s")" = "${starts[i]}" ] && is_sup "$s" && kill -9 "$s" 2> /dev/null
+  done
 fi
 
 # the layer processes of this folder: python with this folder's bonsai_layer.py on its command line

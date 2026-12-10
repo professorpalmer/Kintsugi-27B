@@ -13,15 +13,21 @@ $layers = @(Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" -ErrorAc
 #      ends by itself when it sees the marker (and logs it); after 5 s it is stopped. Then the servers and the layer.
 $state = Join-Path $Root 'logs\restart-state.json'
 if (Test-Path -LiteralPath $state) {
-    try { [IO.File]::WriteAllText((Join-Path $Root 'logs\restart.stop'), "stop.ps1`r`n") } catch {}
-    $sid = 0; try { $sid = [int](Get-Content -Raw -LiteralPath $state | ConvertFrom-Json).supervisor_pid } catch {}
+    $enc = New-Object Text.UTF8Encoding $false   # the state file is UTF-8 (paths with non-ASCII letters)
+    try { [IO.File]::WriteAllText((Join-Path $Root 'logs\restart.stop'), "stop.ps1`r`n", $enc) } catch {}
+    $sid = 0; try { $sid = [int]([IO.File]::ReadAllText($state, $enc) | ConvertFrom-Json).supervisor_pid } catch {}
     $self = (Join-Path $Root 'start-server.ps1').ToLower()
+    function Test-Supervisor($c) { $c.CommandLine -and $c.CommandLine.ToLower().Contains($self) -and $c.CommandLine -match '\s-Supervise\s' }
     $sups = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains($self) -and $_.CommandLine -match '\s-Supervise\s' } |
-        Sort-Object { $_.ProcessId -ne $sid })
+        Where-Object { Test-Supervisor $_ } | Sort-Object { $_.ProcessId -ne $sid })
     $until = (Get-Date).AddSeconds(5)
     while ((Get-Date) -lt $until -and @($sups | Where-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }).Count) { Start-Sleep -Milliseconds 200 }
-    foreach ($s in $sups) { Stop-Process -Id $s.ProcessId -Force -ErrorAction SilentlyContinue }
+    foreach ($s in $sups) {
+        # stop only a process that is still this supervisor: same pid, same start time, same command line (a pid that
+        # became free in the wait can belong to a new process now)
+        $now = Get-CimInstance Win32_Process -Filter "ProcessId = $($s.ProcessId)" -ErrorAction SilentlyContinue
+        if ($now -and $now.CreationDate -eq $s.CreationDate -and (Test-Supervisor $now)) { Stop-Process -Id $s.ProcessId -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 # ---- wait for a chat save in flight: the layer answers GET /layer/slot-cache with "busy" (a chat request with its
