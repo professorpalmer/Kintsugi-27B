@@ -101,6 +101,16 @@ measurements.
   manager's LimitMEMLOCK keeps a limits.conf line from reaching the session). This is the rule of amd-rc3. The
   amd-rc3 run on the same PC confirmed it (7 PASS, 0 FAIL; 8/8 at 245,000 tokens with checkpoints on, 927 s), and
   Lazm found that the systemd change needs a restart, not only a new login. These runs made amd-v1.0 possible.
+  In #43 Lazm wrote six RDNA3 patches that are in the engine of amd-v1.1 (commit author Lazm, MIT):
+  1. quantized K/V on the native WMMA flash-attention kernel of RDNA3, with the V sums in fp32;
+  2. one kernel for the residual ADD, the control-vector projection and RMS_NORM * weight;
+  3. the ADD + RMS_NORM * weight fusion, with a single-pass float4 kernel;
+  4. RDNA3 GDN with 4 columns per warp, a transposed concat on dimension 0, and the decode SiLU * up fusion;
+  5. an RDNA3 chunked GDN prefill with swizzled LDS, bf16x2 loads, fewer register spills and a split projection;
+  6. a warp-per-row RMS_NORM * weight kernel and a fused RMS_NORM * weight + SwiGLU kernel.
+  The patches apply to the AMD builds only. On RDNA3 the decode part of patch 1 is off by default (1 to 8 rows use the
+  attention kernel of amd-v1.0); `GGML_CUDA_FA_MMA_DECODE_MIN_KV=256` turns it on (not batch-invariant on an
+  RX 7900 XTX: with drafting on, the output can differ).
 - **Abdelrahman Waref ([awaref.me](https://awaref.me/))**: the first Windows RDNA3 test (RX 7900 XTX,
   amd-test-win1: KL -0.15 % against our CUDA engine, all checks PASS).
 - **Mustafa YILDIRIM ([@mustafayildirim](https://github.com/mustafayildirim))**: the first RDNA4 test (Radeon AI PRO
@@ -116,7 +126,9 @@ measurements.
   message.
 - **RichardYule**: the first RDNA4 test on native Windows (RX 9070 XT, Windows 11, an integrated GPU next to the
   card, #40). The amd-v1.0 run passed every check (7 PASS, 0 FAIL, the card chosen by itself, KL +0.01 % against our
-  CUDA engine), with extra recall checks at 18,269 and 49,410 tokens. The report also shows a context window that
+  CUDA engine), with extra recall checks at 18,269 and 49,410 tokens. Their DFlash2 and MTP numbers of that card in
+  #40 (DFlash2 slower than MTP + lookup, with fewer drafts accepted) are why the amd-v1.1 launchers use MTP + lookup
+  by default and keep DFlash2 opt-in. The report also shows a context window that
   is smaller than the card allows when other programs hold VRAM at the start; the cause is open in #40.
 - **turboderp (exllamav3)**: the ROCm port of the EXL3 kernels: the emulated tensor-core fragments (`ptx_rocm.cuh`)
   and the native RDNA GEMV kernels (the one-row kernel, the multi-row core, and in amd-test-5 the "tiles" core,

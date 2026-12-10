@@ -94,9 +94,10 @@ and M1 to M4 are not. Guide: [mac/README.md](mac/README.md).
   all; CUDA loads only your card's code, so the rest costs no VRAM or speed.
 - **CPU:** AVX2 (Intel Haswell 2013 / AMD Zen or newer), or AVX + F16C (for example Intel Ivy Bridge 2012) with the
   second CPU library that the launchers pick by themselves (v1.2.1, #21). The GPU does nearly all of the work.
-- **Apple Silicon Macs:** see [mac/](mac/README.md). **AMD (ROCm / HIP):** stable release
-  [amd-v1.0](https://github.com/professorpalmer/Kintsugi-27B/releases/tag/amd-v1.0) (Windows and Linux, RDNA3 and RDNA4,
-  16 GB or more); test reports from other cards are welcome. **Intel GPUs:** not yet.
+- **Apple Silicon Macs:** see [mac/](mac/README.md). **AMD (ROCm / HIP), RDNA3 and RDNA4, 16 GB or more:** Linux:
+  amd-v1.1, in [release v1.2.6](https://github.com/professorpalmer/Kintsugi-27B/releases/tag/v1.2.6) (with Lazm's
+  RDNA3 patches, #43); Windows: [amd-v1.0](https://github.com/professorpalmer/Kintsugi-27B/releases/tag/amd-v1.0).
+  Test reports from other cards are welcome. **Intel GPUs:** not yet.
 - The file needs our engine (a llama.cpp fork, in every bundle). Stock llama.cpp, Ollama and LM Studio cannot load it.
 
 <details>

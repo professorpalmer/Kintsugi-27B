@@ -13,7 +13,7 @@ the same for every version below: when a new bundle comes out, download only the
   262,144), except the two launcher changes below. Engine `be2a9829d` = `4006ce3f7` + two changes of sb32445 (engine
   pull requests #4 and #6, their authorship kept). Changed engine files: Windows `ggml-cuda.dll` (the new code), and
   `ggml-base.dll`, `llama-common.dll`, `llama-server-impl.dll` (only the commit text, the build number and link
-  timestamps changed in these three); Linux <!-- SLOT L1: the Linux files that changed, from the box build -->. All
+  timestamps changed in these three); Linux `libggml-cuda.so.0.21.0` (the new code), and `libllama-common.so.0.2.0`, `llama-server` (files that hold the commit text). All
   other engine files are the v1.2.5 files. `llama-server --version` prints `build 10874, commit be2a9829d`.
 - **Fewer warning lines in the server log (engine pull request #4, sb32445).** With K/V cells in system RAM and the
   look-ahead on (`GGML_CUDA_KV_TIER_STAGING_AHEAD`), the engine wrote its look-ahead warning again and again. Now it
@@ -46,8 +46,12 @@ the same for every version below: when a new bundle comes out, download only the
 - With the option not set or 0, nothing changes: the same output, the same server command line and environment, no
   new file in `logs/`.
 - Tests: on the CPU, with a test program in place of the server (Windows PowerShell 5.1, and the Linux launcher under
-  Git Bash on Windows). <!-- SLOT R2: the restart test with a real server on the RTX 4070 (Windows). -->
-  <!-- SLOT R2-L: the restart test with a real server on Linux. -->
+  Git Bash on Windows). With a real server on our RTX 4070 12 GB (Windows, the release zip, `KINTSUGI_RESTART=2`):
+  after each of two forced stops the exit code was in `logs/restart.log` within 2 s and the restarted server was
+  ready after 12 to 14 s and answered; the third stop gave `restart limit reached (2)` and no new server; `stop.ps1`
+  left no server and no helper process. A start without `-Wait` was restarted in the same way. On Linux (a rented
+  RTX 4070 Ti SUPER 16 GB, the release tarball): the server stopped by a signal was restarted with a new process and
+  was ready (3 of 3 checks); a clean stop gave exit code 0 and no restart.
 
 - **Turing cards: a draft check limit, so that drafting does not change the output (launchers only).** On cards with
   compute capability 7.5 (RTX 20, GTX 16, TITAN RTX, Quadro RTX, T4) the engine computes a batch of 4 or more tokens
@@ -63,7 +67,7 @@ the same for every version below: when a new bundle comes out, download only the
   and the new Linux launcher (with no value set by hand, it set the limit). Each draft check batch had at most 3
   tokens, and all generated tokens were equal to the output with drafting off (MTP + lookup and DFlash2). A value of
   33 set by hand was kept. Windows on a Turing card: launcher dry-run tests only (the limit is set and the `verify`
-  line is shown), not a run on a card. <!-- SLOT W0-T: the Windows dry-run record. --> Not tested: a 12 GB card (the
+  line is shown), not a run on a card. Not tested: a 12 GB card (the
   tiered K/V cache), more than one slot. The limit needs one slot (`-np 1`, the default).
 - With the limit, the output with drafting off is the same as in v1.2.5, and the output with drafting is equal to
   it. So on these cards the default output (drafting on) can be different from the v1.2.5 default output (in our
