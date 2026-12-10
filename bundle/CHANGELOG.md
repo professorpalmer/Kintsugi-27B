@@ -80,11 +80,11 @@ the same for every version below: when a new bundle comes out, download only the
   drafting off (MTP + lookup and DFlash2). A value of 33 set by hand was kept.
 - Not tested: Windows on a Turing card (launcher dry-run tests only: the limit is set and the `verify` line is shown);
   a 12 GB card (the tiered K/V cache); more than one slot; on a real Turing card, a DFlash2 load failure with the
-  MTP + lookup retry (tested with a test server only) and a value that you set (launcher dry-run tests only). The
-  limit needs one slot (`-np 1`, the default).
-- In our tests, with the limit, the output with drafting off was the same as in v1.2.5, and the output with drafting
-  had the same tokens. So on these cards the default output (drafting on) can be different from the v1.2.5 default
-  output (in our first test, 9 of 53 answers had at least one other token).
+  MTP + lookup retry (tested with a test server only) and a value that you set (with the v1.2.6 files: launcher
+  dry-run tests only). The limit needs one slot (`-np 1`, the default).
+- In our earlier tests (v1.2.5 engine), with the limit, the output with drafting off was the same as in v1.2.5, and
+  the output with drafting had the same tokens. So on these cards the default output (drafting on) can be different
+  from the v1.2.5 default output (in our first test, 9 of 53 answers had at least one other token).
 - Speed (time for the 53 prompts, one run each): MTP + lookup 320 s / 444 s with the limit (machine 1 / machine 2),
   261 s / 311 s with the v1.2.5 limit; DFlash2 337 s / 420 s with the limit, 370 s with the v1.2.5 limit (machine 1).
   Two drafting-off runs were 6 % apart on machine 1 and 19 % apart on machine 2, so differences of less than about
