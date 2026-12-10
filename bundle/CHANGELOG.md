@@ -11,22 +11,28 @@ the same for every version below: when a new bundle comes out, download only the
 
 - The same model file (sha256 `0510bae8...`), layer, templates and defaults as v1.2.5 (the default window stays
   262,144), except the two launcher changes below. Engine `be2a9829d` = `4006ce3f7` + two changes of sb32445 (engine
-  pull requests #4 and #6, their authorship kept). Changed engine files: Windows `ggml-cuda.dll` (the new code), and
+  pull requests [#4](https://github.com/professorpalmer/llama.cpp-ada-ternary/pull/4) and [#6](https://github.com/professorpalmer/llama.cpp-ada-ternary/pull/6), their authorship kept). Changed engine files: Windows `ggml-cuda.dll` (the new code), and
   `ggml-base.dll`, `llama-common.dll`, `llama-server-impl.dll` (only the commit text, the build number and link
   timestamps changed in these three); Linux `libggml-cuda.so.0.21.0` (the new code), and `libllama-common.so.0.2.0`, `llama-server` (files that hold the commit text). All
   other engine files are the v1.2.5 files. `llama-server --version` prints `build 10874, commit be2a9829d`.
-- **Fewer warning lines in the server log (engine pull request #4, sb32445).** With K/V cells in system RAM and the
+- **Fewer warning lines in the server log (engine pull request [#4](https://github.com/professorpalmer/llama.cpp-ada-ternary/pull/4), sb32445).** With K/V cells in system RAM and the
   look-ahead on (`GGML_CUDA_KV_TIER_STAGING_AHEAD`), the engine wrote its look-ahead warning again and again. Now it
   writes it once per process and state. In our check (MTP + lookup, 16,384 K/V cells in VRAM, look-ahead 16, one
   40,000-token chat on our RTX 4070 12 GB, Windows): 733 lines with v1.2.5, 2 lines with v1.2.6, the same 3 answers
   and the same 64 probe tokens.
-- **Opt-in: `GGML_ESCHA_GEMV_FAST=1` (engine pull request #6, sb32445).** Another GEMV kernel path for decode. The
+- **Opt-in: `GGML_ESCHA_GEMV_FAST=1` (engine pull request [#6](https://github.com/professorpalmer/llama.cpp-ada-ternary/pull/6), sb32445).** Another GEMV kernel path for decode. The
   launchers do not set it. In our check on the RTX 4070 12 GB (Windows, 50 reference prompts) the output was the
   same: with drafting off, the tokens and the top-10 log-probs were bit-equal on all 4,268 steps; with drafting on
   (the launcher defaults), the tokens of all 50 answers were equal. With the setting off, the old GEMV kernels compile
   to the same GPU code as in v1.2.5 for every card type of the release (our check of the PTX; only symbol numbers,
   comments and the source line number of an empty kernel stub differ).
-  <!-- SLOT SPEED: a number only from the release speed check, with the words "stock memory clock"; else delete. -->
+  Speed (release check on our RTX 4070 12 GB, Windows, stock memory clock, saved-chats layer off, 3 runs of each
+  version, 4,096 and 65,536 tokens of context): the decode speed of v1.2.6 was the speed of v1.2.5 inside the
+  run-to-run noise (mean difference -0.03 % and -0.24 % with DFlash2, -0.39 % and +0.32 % with MTP + lookup; our limit
+  is -5 %). With `GGML_ESCHA_GEMV_FAST=1` (a record, not a release check; the same runs: stock memory clock, RTX 4070,
+  n = 3) the mean decode speed against v1.2.6 without the setting was +6.13 % (DFlash2, 4,096), +5.66 % (DFlash2,
+  65,536), +7.11 % (MTP + lookup, 4,096) and +6.25 % (MTP + lookup, 65,536); in each case all 3 pairs had the same
+  sign. The gain can be different on other cards.
 
 - **Restart after a crash: a new option, off by default (launchers only; issue #42).** `KINTSUGI_RESTART=N`, N = 1 to
   5 (Windows also `-Restart N`): when the server stops after it was ready, a helper process (the launcher script
@@ -69,8 +75,10 @@ the same for every version below: when a new bundle comes out, download only the
   33 set by hand was kept. Windows on a Turing card: launcher dry-run tests only (the limit is set and the `verify`
   line is shown), not a run on a card. Not tested: a 12 GB card (the
   tiered K/V cache), more than one slot. The limit needs one slot (`-np 1`, the default).
-- With the limit, the output with drafting off is the same as in v1.2.5, and the output with drafting is equal to
-  it. So on these cards the default output (drafting on) can be different from the v1.2.5 default output (in our
+- The v1.2.6 files (the launchers with the restart code, engine `be2a9829d`) were not run on a Turing card. The
+  launchers set the same value as in that test (launcher dry-run tests on Windows and Linux).
+- In our test, with the limit, the output with drafting off was the same as in v1.2.5, and the output with drafting
+  was equal to it. So on these cards the default output (drafting on) can be different from the v1.2.5 default output (in our
   first test, 9 of 53 answers had at least one other token).
 - Speed (time for the 53 prompts, one run each): MTP + lookup 320 s / 444 s with the limit (machine 1 / machine 2),
   261 s / 311 s with the v1.2.5 limit; DFlash2 337 s / 420 s with the limit, 370 s with the v1.2.5 limit (machine 1).
