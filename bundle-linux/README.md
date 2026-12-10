@@ -139,11 +139,21 @@ next start of `start-server.sh` begins at 0 again. 0 or not set: off.
 - It works with and without `--wait`. With `--wait`, restarts begin at the `ready` line. Without `--wait`, they begin
   when the launcher has ended and the server answers on this computer (the helper uses `curl`). A stop before that
   is not restarted.
+- A crash is a stop with an exit status other than 0 (a normal end), 130 (SIGINT, Ctrl+C) and 143 (SIGTERM, for
+  example `kill <pid>` or `pkill llama-server`): those three are not restarted. 137 (SIGKILL, also from the
+  out-of-memory killer) and all other statuses are restarted.
 - Each step is in `logs/restart.log`: each stop with its exit code (with the signal name, for example
-  `134 (signal 6, SIGABRT)`), each restart, the end. The log of each stopped server is kept as
-  `logs/server-stop-<n>-<time>.log`. The helper writes `logs/supervisor.log` and a few small work files in `logs/`
-  (`restart-state.json`, `server.pid`, `server-exit.txt`, `supervisor.ready`, `restart.stop`).
-- To stop: `./stop.sh` as usual. It stops the helper first, so a stop by `stop.sh` is not restarted.
+  `134 (signal 6, SIGABRT)`), each restart, the end. Before each restart the log of the stopped server is renamed to
+  `logs/server-stop-<n>-<time>.log` (when the rename fails, it is copied; `restart.log` says which). The log of the
+  last stop (the one with no restart after it) stays as `logs/server-<port>.log`, and the next start of
+  `start-server.sh` writes that file again: copy it first if you need it. The helper writes `logs/supervisor.log` and
+  a few small work files in `logs/` (`restart-state.json`, `server.pid`, `server-exit.txt`, `supervisor.ready`,
+  `restart.stop`).
+- To stop: `./stop.sh`. It stops the helper first, so a stop by `stop.sh` is not restarted.
+- A restarted server that is not ready in 5 minutes, or that runs without the GPU, is stopped; then no further
+  restart.
+- One restart helper per bundle folder: a new start of `start-server.sh` in the same folder ends the restart watch of
+  the earlier start.
 - What it does not do: no restart after the limit, when another program uses the server port, or while another
   server of this folder runs. It does not restart the saved-chats layer. It does not change any setting: if a
   setting caused the stop (for example out of memory), the restarted server can stop in the same way.

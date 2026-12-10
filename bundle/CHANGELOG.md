@@ -12,10 +12,16 @@ the same for every version below: when a new bundle comes out, download only the
   itself, started with no window on Windows and in its own session on Linux) starts it again with the same program,
   arguments and environment, at most N times in total for one launcher start. It works with and without `-Wait` /
   `--wait` (with: from the `ready` line; without: when the launcher has ended and the server answers on 127.0.0.1).
-  A stop before that is not restarted. The steps and exit codes are in `logs/restart.log`; the log of each stopped
-  server is kept as `logs/server-stop-<n>-<time>.log`. `stop.ps1` / `stop.sh` stop the helper first. No restart after
-  the limit, when the server port is in use, or while another server of the folder runs; the saved-chats layer is
-  not restarted. A value other than 0 to 5 stops the start with a usage line (exit 2).
+  A stop before that is not restarted. Only a crash is restarted: a stop with exit code 0 is not, and on Linux also
+  not 130 (SIGINT) and 143 (SIGTERM); 137 (SIGKILL, also the out-of-memory killer) is. On Windows "End task" in Task
+  Manager gives exit code 1 and is restarted: stop with `stop.ps1` / `stop.sh` (they stop the helper first). The steps
+  and exit codes are in `logs/restart.log`. Before each restart the log of the stopped server is renamed to
+  `logs/server-stop-<n>-<time>.log` (copied when the rename fails); the log of the last stop stays as
+  `logs/server-<port>.log` until the next start writes it again. A restarted server that is not ready in 5 minutes, or
+  that runs without the GPU, is stopped, with no further restart. One restart helper per bundle folder: a new start in
+  the same folder ends the restart watch of the earlier start. No restart after the limit, when the server port is in
+  use, or while another server of the folder runs; the saved-chats layer is not restarted. A value other than 0 to 5
+  stops the start with a usage line (exit 2).
 - With the option not set or 0, nothing changes: the same output, the same server command line and environment, no
   new file in `logs/`.
 - Tests so far: on the CPU only, with a test program in place of the server (Windows PowerShell 5.1, and the Linux

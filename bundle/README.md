@@ -138,10 +138,20 @@ starts it again with the same settings. The number is 1 to 5 and counts all rest
 
 - It works with and without `-Wait`. With `-Wait`, restarts begin at the `ready` line. Without `-Wait`, they begin
   when the launcher has ended and the server answers on this computer. A stop before that is not restarted.
-- Each step is in `logs\restart.log`: each stop with its exit code, each restart, the end. The log of each stopped
-  server is kept as `logs\server-stop-<n>-<time>.log`. The helper writes `logs\supervisor.log` and a few small work
-  files in `logs\` (`restart-state.json`, `server.pid`, `server-exit.txt`, `supervisor.ready`, `restart.stop`).
-- To stop: `stop.ps1` as usual. It stops the helper first, so a stop by `stop.ps1` is not restarted.
+- A crash is a stop with an exit code other than 0. A stop with exit code 0 (a normal end) is not restarted.
+  "End task" in Task Manager gives exit code 1, and Windows cannot tell it from an error exit: it is restarted.
+- Each step is in `logs\restart.log`: each stop with its exit code, each restart, the end. Before each restart the
+  log of the stopped server is renamed to `logs\server-stop-<n>-<time>.log` (when a program holds the log open, it is
+  copied; `restart.log` says which). The log of the last stop (the one with no restart after it) stays as
+  `logs\server-<port>.log`, and the next start of `start-server.ps1` writes that file again: copy it first if you need
+  it. The helper writes `logs\supervisor.log` and a few small work files in `logs\` (`restart-state.json`,
+  `server.pid`, `server-exit.txt`, `supervisor.ready`, `restart.stop`).
+- To stop: `stop.ps1`. It stops the helper first, so a stop by `stop.ps1` is not restarted. Do not stop the server in
+  another way (Task Manager, `Stop-Process`): that counts as a crash and is restarted.
+- A restarted server that is not ready in 5 minutes, or that runs without the GPU, is stopped; then no further
+  restart.
+- One restart helper per bundle folder: a new start of `start-server.ps1` in the same folder ends the restart watch
+  of the earlier start.
 - What it does not do: no restart after the limit, when another program uses the server port, or while another
   server of this folder runs. It does not restart the saved-chats layer. It does not change any setting: if a
   setting caused the stop (for example out of memory), the restarted server can stop in the same way.
