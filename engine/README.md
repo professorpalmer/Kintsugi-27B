@@ -22,6 +22,7 @@ The source of each release build is a release asset. Licence: MIT, the same as l
 
 | Engine | Bundles | Source asset | sha256 |
 |---|---|---|---|
+| `be2a9829d` | v1.2.6 (Windows and Linux) | `Kintsugi-27B-v1.2.6-engine-src-be2a9829d.tar.gz` (43,078,145 bytes) | `aec35ec95e4a57350b58feac1b631ba24071638ecc8bca426e8598f9a5167aef` |
 | `4006ce3f7` | v1.2.5 (Windows and Linux) | `Kintsugi-27B-v1.2.5-engine-src-4006ce3f7.tar.gz` (43,076,028 bytes) | `ea10630332395b16aae675ecade76fbd03fb9850a7100de69730b21d4e86cd3d` |
 | `605d621eb` | v1.2.4 (Windows and Linux) | `Kintsugi-27B-v1.2.4-engine-src-605d621eb.tar.gz` (43,073,106 bytes) | `e9a9fa54e211b76458d102e85572d1ce5d785c02d04d678518f0676e244c9725` |
 | `726bcfb15` | v1.2.2 and v1.2.3 (Windows and Linux) | `Kintsugi-27B-v1.2.2-engine-src-726bcfb15.tar.gz` (43,069,210 bytes) | `e861d2781922427ea4334a2d2c6efa3b606fff2115884c0fe817e203bf5115e2` |
@@ -32,6 +33,13 @@ The source of each release build is a release asset. Licence: MIT, the same as l
 | `5f393adb5` | v1.1 (Windows and Linux), v1.1.1 (Linux) | `Kintsugi-27B-v1.1-engine-src-5f393adb5.tar.gz` (37,360,262 bytes) | `ded8fd4ee8c67c1088b173bd49a21ab201a1407d1ee64b2bcd01f9d3ebcaf4a6` |
 | `af70fc544` | v1.0.4 (Linux) | `Kintsugi-27B-v1.0.4-engine-src-af70fc544.tar.gz` (37,359,975 bytes) | `553c2222a156f5734be39206b19cb0bbd084d881bc473c9298d340ad807edd00` |
 | `c07efbec5` | v1 to v1.0.3 (Windows) | `Kintsugi-27B-v1-engine-src-c07efbec5.tar.gz` (37,358,085 bytes) | `0e8f2a1c3c293ce83ca9892e2ba61a3b3beaaa8870ecc907f2a047092d6391b7` |
+
+`be2a9829d` = `4006ce3f7` + two pull requests of sb32445 (their authorship kept), each merged as it was
+(`ggml-cuda.cu` and `escha-gemv.cu` only). #4: the look-ahead warning lines of the tiered K/V cache come once per
+process and state. #6: `GGML_ESCHA_GEMV_FAST=1` (`escha-gemv.cu`), an opt-in GEMV kernel path; not set by the
+launcher. Same bits with it on and off on our RTX 4070 (tokens and top-10 log-probs, 4,268 steps with drafting off);
+with it off, the old GEMV kernels give the same PTX as `4006ce3f7` for every release card type (only symbol numbers,
+comments and the source line number of an empty kernel stub differ).
 
 `4006ce3f7` = `605d621eb` + the five commits of sb32445 (issue #32; their authorship kept), all behind environment
 variables. `GGML_CUDA_KV_TIER_STAGING_AHEAD=<MiB>` (`ggml-cuda.cu`): partial look-ahead for the tiered K/V cache: the
@@ -129,7 +137,7 @@ cmake --build build --target llama-server llama-perplexity test-backend-ops
 - **PrismML's fork** ([PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), MIT) is the direct base.
 - **The Mirai S port** by alesha-pro of Mirai Labs' trellis codec is in this source; the Kintsugi build leaves its
   kernels out.
-- **Ajay9o9 (llama.cpp-escha)**: his commits are the base of the Escha op, with his authorship kept.
+- **Ajay9o9 (llama.cpp-escha)**: their commits are the base of the Escha op, with their authorship kept.
 - **turboderp (exllamav3)**: the EXL3 codec and the CUDA GEMV kernels (MIT; the licence is in
   `ggml/src/ggml-cuda/exl3/`).
 

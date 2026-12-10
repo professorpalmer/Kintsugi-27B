@@ -30,10 +30,10 @@ https://github.com/professorpalmer/Kintsugi-27B/issues.
 
 ## Download and start
 
-1. Download `Kintsugi-27B-v1.2.5-linux-x86_64.tar.gz` from the Releases page and unpack it:
+1. Download `Kintsugi-27B-v1.2.6-linux-x86_64.tar.gz` from the Releases page and unpack it:
 
    ```
-   tar -xzf Kintsugi-27B-v1.2.5-linux-x86_64.tar.gz
+   tar -xzf Kintsugi-27B-v1.2.6-linux-x86_64.tar.gz
    cd Kintsugi-27B
    ```
 
@@ -131,6 +131,33 @@ Settings are environment variables, for example `KINTSUGI_CTX=131072 ./start-ser
 top of `start-server.sh`. By default only this computer can connect; `KINTSUGI_HOST=0.0.0.0` opens it to your network:
 then also set `KINTSUGI_KEY_FILE` to a file holding an API key. Logs are in `logs/`.
 
+**Restart after a crash (optional, default off):** `KINTSUGI_RESTART=3 ./start-server.sh --wait`. Then, when the
+server stops after it was ready (for example a crash), a helper process in its own session starts it again with the
+same settings. The number is 1 to 5 and counts all restarts for one start of `start-server.sh` (not per hour); the
+next start of `start-server.sh` begins at 0 again. 0 or not set: off.
+
+- It works with and without `--wait`. With `--wait`, restarts begin at the `ready` line. Without `--wait`, they begin
+  when the launcher has ended and the server answers on this computer (the helper uses `curl`). A stop before that
+  is not restarted.
+- A crash is a stop with an exit status other than 0 (a normal end), 130 (SIGINT, Ctrl+C) and 143 (SIGTERM, for
+  example `kill <pid>` or `pkill llama-server`): those three are not restarted. 137 (SIGKILL, also from the
+  out-of-memory killer) and all other statuses are restarted.
+- Each step is in `logs/restart.log`: each stop with its exit code (with the signal name, for example
+  `134 (signal 6, SIGABRT)`), each restart, the end. Before each restart the log of the stopped server is renamed to
+  `logs/server-stop-<n>-<time>.log` (when the rename fails, it is copied; `restart.log` says which). The log of the
+  last stop (the one with no restart after it) stays as `logs/server-<port>.log`, and the next start of
+  `start-server.sh` writes that file again: copy it first if you need it. The helper writes `logs/supervisor.log` and
+  a few small work files in `logs/` (`restart-state.json`, `server.pid`, `server-exit.txt`, `supervisor.ready`,
+  `restart.stop`).
+- To stop: `./stop.sh`. It stops the helper first, so a stop by `stop.sh` is not restarted.
+- A restarted server that is not ready in 5 minutes, or that runs without the GPU, is stopped; then no further
+  restart.
+- One restart helper per bundle folder: a new start of `start-server.sh` in the same folder ends the restart watch of
+  the earlier start.
+- What it does not do: no restart after the limit, when another program uses the server port, or while another
+  server of this folder runs. It does not restart the saved-chats layer. It does not change any setting: if a
+  setting caused the stop (for example out of memory), the restarted server can stop in the same way.
+
 ## What to send back
 
 Copy this into a GitHub issue and fill it in:
@@ -171,8 +198,33 @@ How the answers felt (long-document answers, chat after a restart, code, tools):
 - The first read of a very long prompt takes about 7 minutes for 245k tokens on an RTX 4070; later turns read only the
   new text.
 - One chat at a time (one slot).
-- On RTX 20 (Turing) cards, drafting (MTP or DFlash2) is not bit-identical to one-token decoding: near ties can round
-  the other way in the verify path. The fidelity is the same (our Turing KL check). On RTX 30 / 40 it is bit-identical.
+- Cards with compute capability 7.5 (Turing: RTX 20, GTX 16, TITAN RTX, Quadro RTX, T4): the engine computes a batch
+  of 4 or more tokens with other kernels than one token. So with drafting (MTP or DFlash2) the output can be different
+  from the output without drafting ([issue #44](https://github.com/professorpalmer/Kintsugi-27B/issues/44)). On these
+  cards the launcher sets `LLAMA_SPEC_VERIFY_MAX_ROWS=3` when drafting is on: a draft check batch then has at most 3
+  tokens (the `verify` line of the launcher output says so). On other cards the launcher does not set it. On RTX 30 /
+  40 cards, drafting is bit-identical to one-token decoding (as in earlier releases).
+  - Our tests: two machines with a Quadro RTX 6000 (compute capability 7.5, 24 GB), Linux, the v1.2.5 bundle, one
+    slot, 53 prompts, 4,444 generated tokens, one run for each case. Machine 1: the v1.2.5 launcher with the limit set
+    by hand. Machine 2: this launcher; with no value set by hand, it set the limit. On both machines, each draft check
+    batch had at most 3 tokens, and all generated tokens were equal to the output with drafting off, with MTP + lookup
+    and with DFlash2. A value of 33 set by hand was kept. Not tested: a 12 GB card (the tiered K/V cache), more than
+    one slot.
+  - With the limit, the output with drafting off is the same as in v1.2.5, and the output with drafting is equal to it.
+    So on these cards the default output (drafting on) can be different from the v1.2.5 default output (in our first
+    test, 9 of 53 answers had at least one other token). The new default output is the output that v1.2.5 gives with
+    drafting off.
+  - The limit needs one slot (`-np 1`, the default). With more slots, one batch can hold the tokens of more than one
+    slot.
+  - Speed: the limit makes the drafts shorter. Times for the 53 prompts (prompt reads included), one run each.
+    Machine 1: drafting off 437 s and 464 s; MTP + lookup 320 s with the limit, 261 s with the v1.2.5 limit; DFlash2
+    337 s with the limit, 370 s with the v1.2.5 limit. Machine 2: drafting off 523 s and 620 s; MTP + lookup 444 s
+    with the limit, 311 s with the v1.2.5 limit; DFlash2 420 s with the limit. The two drafting-off runs are 6 % apart
+    on machine 1 and 19 % apart on machine 2, so differences of less than about 20 % can be run-to-run differences.
+  - To go back to the v1.2.5 limit: `LLAMA_SPEC_VERIFY_MAX_ROWS=33 ./start-server.sh --wait`. Then drafting checks up
+    to 33 tokens in one batch (MTP + lookup) or 8 (DFlash2), as in v1.2.5, and the output with drafting can be
+    different from the output without drafting. The fidelity is the same (our Turing KL check). A value that you set
+    is kept: 33 = the v1.2.5 limit, 0 = no limit (`0` removes every limit, also the 33-token limit of v1.2.5).
 - Tested with an RTX 4070 on Ubuntu 22.04 (drivers 580.178 and 595.91) and 24.04 (driver 615.71). The fallback for
   570 drivers was tested on an RTX 2080 Ti (driver 570.133). v1.1.1 was also started on a machine with only the NVIDIA
   driver installed (Ubuntu 22.04.5, driver 575.51.03, RTX 4060 Ti 16 GB, no CUDA toolkit, no NCCL: it starts and passes the release
