@@ -647,7 +647,7 @@ if [ "$RESTART_N" -gt 0 ]; then
   write_state "$SUP"
   SP=""
   for i in $(seq 1 100); do
-    SP="$(tr -dc '0-9' < "$LOGS/server.pid" 2> /dev/null)"; [ -n "$SP" ] && break
+    SP="$(tr -dc '0-9' 2> /dev/null < "$LOGS/server.pid")"; [ -n "$SP" ] && break
     sleep 0.1
   done
   if [ -z "$SP" ]; then kill -9 "$SUP" 2> /dev/null; echo "supervisor did not start the server (log: $LOGS/supervisor.log)"; exit 1; fi
@@ -680,7 +680,7 @@ not_started() {   # not_started: the server stopped within 15 s with an empty lo
 exit_status() {   # restart option: the server's exit status, as the supervisor wrote it in logs/server-exit.txt
   local i w
   for i in $(seq 1 30); do
-    read -r -a w < "$LOGS/server-exit.txt" 2> /dev/null && [ "${w[0]:-}" = "$SP" ] && { echo "${w[1]}"; return; }
+    read -r -a w 2> /dev/null < "$LOGS/server-exit.txt" && [ "${w[0]:-}" = "$SP" ] && { echo "${w[1]}"; return; }
     sleep 0.1
   done
   echo unknown

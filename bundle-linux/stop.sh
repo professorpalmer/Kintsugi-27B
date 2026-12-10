@@ -13,11 +13,11 @@ LAYER="$ROOT/layer/bonsai_layer.py"
 #      after this stop), then the supervisor of this folder (this folder's start-server.sh with --supervise) ends: it ends
 #      by itself when it sees the marker (and logs it); after 5 s it is stopped. Then the servers and the layer.
 if [ -f "$ROOT/logs/restart-state.json" ]; then
-  echo stop.sh > "$ROOT/logs/restart.stop" 2> /dev/null
+  echo stop.sh 2> /dev/null > "$ROOT/logs/restart.stop"
   sups=()
   for d in /proc/[0-9]*; do
     [ -r "$d/cmdline" ] || continue
-    cmd="$(tr '\0' ' ' < "$d/cmdline" 2> /dev/null)"
+    cmd="$(tr '\0' ' ' 2> /dev/null < "$d/cmdline")"
     case "$cmd" in *"$ROOT/start-server.sh --supervise "*) sups+=("${d#/proc/}") ;; esac
   done
   for i in $(seq 1 25); do
