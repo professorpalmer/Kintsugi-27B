@@ -59,7 +59,9 @@
 #   KINTSUGI_RESTART       0 or not set (default) = off. 1 to 5 = when the server stops after "ready" (a crash), start it
 #                          again, at most this many times in total for one launcher start. A supervisor process (this
 #                          script, in its own session) starts the server and reads its exit code. Log: logs/restart.log.
-#                          stop.sh stops the supervisor too. Restarts need "ready", so use --wait
+#                          stop.sh stops the supervisor too. With or without --wait: restarts start when the server
+#                          is ready (with --wait: at the "ready" line; without: when the server answers on 127.0.0.1
+#                          after this script has ended). A stop before that is not restarted
 #   KINTSUGI_TEST_DRIVER   replaces the driver version that nvidia-smi gives (tests)
 set -u
 # the bundle folder, resolved (readlink -f): the same path whether the script, the folder or a parent is reached
@@ -87,8 +89,10 @@ done
 # ---- `setsid bash start-server.sh --supervise <state file>`, input from /dev/null, output to logs/supervisor.log (so a
 # ---- caller that captures the launcher output gets its end after "ready"). The supervisor starts the server as its
 # ---- child, writes logs/server.pid, and writes logs/server-exit.txt (pid, exit code, time) when the server ends. After
-# ---- "ready" (the launcher writes logs/supervisor.ready) it starts a stopped server again, at most N times in total;
-# ---- each step is in logs/restart.log. Not set or 0: the launcher starts the server itself, as before, and writes no
+# ---- "ready" it starts a stopped server again, at most N times in total; each step is in logs/restart.log. "ready":
+# ---- with --wait the launcher writes logs/supervisor.ready at its "ready" line; without --wait (or when the launcher
+# ---- ended without it) the supervisor writes it when the launcher has ended and the server answers /health on
+# ---- 127.0.0.1. Not set or 0: the launcher starts the server itself, as before, and writes no
 # ---- file of the restart option.
 iso_time() { date +%Y-%m-%dT%H:%M:%S%:z; }
 write_atomic() { printf '%s\n' "$2" > "$1.$$.tmp" && mv -f "$1.$$.tmp" "$1"; }
@@ -115,6 +119,23 @@ supervise() {   # supervise STATE_FILE: runs in the supervisor process
   ours() { [ -f "$STATE" ] && [ "$(state_get "$STATE" id)" = "$ID" ]; }
   start_srv() { "$PROG" "${SARGS[@]}" > "$SLOG.out" 2> "$SLOG" < /dev/null & SPID=$!; write_atomic "$LOGS/server.pid" "$SPID"; }
   exit_file() { wait "$SPID"; RC=$?; CODE="$(format_rc "$RC")"; write_atomic "$LOGS/server-exit.txt" "$SPID $CODE $(iso_time)"; }
+  # Restarts are armed ("ready") when (a) the launcher wrote supervisor.ready (only with --wait: after its warm-up, VRAM
+  # line and DFlash2 -> MTP retry), or (b) the launcher process has ended and the server answers
+  # http://127.0.0.1:<server port>/health with 200 (GET only, no warm-up; the supervisor listens on nothing). No arming
+  # while the launcher runs: the launcher can still stop the server itself (retry, failed warm-up). The retry start
+  # replaces the launcher by exec, so it keeps the launcher pid.
+  local ARMED=0 NEXT=0
+  launcher_alive() { kill -0 "$LPID" 2> /dev/null && tr '\0' ' ' 2> /dev/null < "/proc/$LPID/cmdline" | grep -q 'start-server\.sh'; }
+  armed() {
+    [ -f "$LOGS/supervisor.ready" ] && { rlog "restarts on: the launcher reported ready (--wait)"; return 0; }
+    launcher_alive && return 1
+    [ "$(date +%s)" -lt "$NEXT" ] && return 1
+    NEXT=$(( $(date +%s) + 1 ))
+    curl -sf --noproxy '*' -m 2 "http://127.0.0.1:$SPORT/health" > /dev/null 2>&1 || return 1
+    [ -f "$LOGS/supervisor.ready" ] && { rlog "restarts on: the launcher reported ready (--wait)"; return 0; }
+    write_atomic "$LOGS/supervisor.ready" "$(iso_time) supervisor"
+    rlog "restarts on: the server answers on 127.0.0.1:$SPORT/health (the launcher has ended)"
+  }
   start_srv
   if [ "$RETRY" = true ]; then rlog "supervisor started for the DFlash2 -> MTP retry (server pid $SPID)"
   else rlog "supervisor started: at most $N restarts after a server stop (server pid $SPID)"; fi
@@ -123,12 +144,14 @@ supervise() {   # supervise STATE_FILE: runs in the supervisor process
     while kill -0 "$SPID" 2> /dev/null; do
       [ -f "$LOGS/restart.stop" ] && { why=stop; break; }
       ours || { why=gone; break; }
+      [ $ARMED = 0 ] && armed && ARMED=1
       sleep 0.5
     done
     [ $why = stop ] && { rlog "no restart: stopped by stop.sh"; return 0; }
     [ $why = gone ] && { rlog "no restart: the state file was replaced by a new launcher start"; return 0; }
     exit_file
-    if [ ! -f "$LOGS/supervisor.ready" ]; then
+    [ $ARMED = 0 ] && [ -f "$LOGS/supervisor.ready" ] && { ARMED=1; rlog "restarts on: the launcher reported ready (--wait)"; }
+    if [ $ARMED = 0 ]; then
       # stopped before "ready": the launcher prints the failure (it reads server-exit.txt). It deletes that file only
       # for its one DFlash2 -> MTP retry; no restart here in either case.
       for i in $(seq 1 2400); do { [ -f "$LOGS/server-exit.txt" ] && kill -0 "$LPID" 2> /dev/null; } || break; sleep 0.25; done
@@ -158,7 +181,7 @@ supervise() {   # supervise STATE_FILE: runs in the supervisor process
     for i in $(seq 1 "$READY_S"); do
       kill -0 "$SPID" 2> /dev/null || { exit_file; rlog "restart $k of $N: the start failed (exit $CODE)"; return 0; }
       [ -f "$LOGS/restart.stop" ] && { rlog "restart $k of $N: stopped by stop.sh before ready"; return 0; }
-      curl -sf -m 3 "http://127.0.0.1:$SPORT/health" > /dev/null 2>&1 && { up=1; break; }
+      curl -sf --noproxy '*' -m 3 "http://127.0.0.1:$SPORT/health" > /dev/null 2>&1 && { up=1; break; }
       sleep 1
     done
     if [ $up = 0 ]; then

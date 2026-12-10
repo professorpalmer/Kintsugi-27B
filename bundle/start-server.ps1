@@ -61,7 +61,9 @@
 #   KINTSUGI_RESTART       0 or not set (default) = off. 1 to 5 = when the server stops after "ready" (a crash), start it
 #                          again, at most this many times in total for one launcher start (also -Restart N; -Restart
 #                          wins). A hidden supervisor process (this script) starts the server and reads its exit code.
-#                          Log: logs\restart.log. stop.ps1 stops the supervisor too. Restarts need "ready", so use -Wait
+#                          Log: logs\restart.log. stop.ps1 stops the supervisor too. With or without -Wait: restarts
+#                          start when the server is ready (with -Wait: at the "ready" line; without: when the server
+#                          answers on 127.0.0.1 after this script has ended). A stop before that is not restarted
 param([int]$Port = 8080, [string]$Effort = '', [string]$ToolRules = '', [switch]$Wait, [switch]$DryRun, [string]$Restart = '', [string]$Supervise = '')
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -77,9 +79,10 @@ function Pick($name, $default) {
 # ---- Restart option (issue #42). KINTSUGI_RESTART=N (or -Restart N), N = 1 to 5: the launcher does not start the server
 # ---- itself. It writes logs\restart-state.json (server program, arguments, environment, ports, log, N) and starts ONE
 # ---- hidden supervisor: this script with -Supervise <state file>. The supervisor starts the server as its child, writes
-# ---- logs\server.pid, and writes logs\server-exit.txt (pid, exit code, time) when the server ends. After "ready" (the
-# ---- launcher writes logs\supervisor.ready) it starts a stopped server again, at most N times in total; each step is
-# ---- in logs\restart.log. The supervisor starts with no handles of the caller (Start-Process with no redirection),
+# ---- logs\server.pid, and writes logs\server-exit.txt (pid, exit code, time) when the server ends. After "ready" it
+# ---- starts a stopped server again, at most N times in total; each step is in logs\restart.log. "ready": with -Wait
+# ---- the launcher writes logs\supervisor.ready at its "ready" line; without -Wait (or when the launcher ended without
+# ---- it) the supervisor writes it when the launcher has ended and the server answers /health on 127.0.0.1. The supervisor starts with no handles of the caller (Start-Process with no redirection),
 # ---- so a caller that captures the launcher output gets its end after "ready". Not set or 0: the launcher starts the
 # ---- server itself, as before, and writes no file of the restart option.
 function Get-IsoTime { (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz') }
@@ -132,6 +135,25 @@ function Invoke-Supervisor([string]$StateFile) {
             Write-FileAtomic $exitF "$($sp.Id) $c $(Get-IsoTime)`r`n"
             $c
         }
+        $sport = [int]$st.server_port
+        # Restarts are armed ("ready") when (a) the launcher wrote supervisor.ready (only with -Wait: after its warm-up,
+        # VRAM line and DFlash2 -> MTP retry), or (b) the launcher process has ended and the server answers
+        # http://127.0.0.1:<server port>/health with 200 (GET only, no warm-up; the supervisor listens on nothing). No
+        # arming while the launcher runs: the launcher can still stop the server itself (retry, failed warm-up).
+        $arm = @{ on = $false; next = [datetime]::MinValue }
+        function Test-Armed {
+            if (Test-Path -LiteralPath $readyF) { Write-RLog 'restarts on: the launcher reported ready (-Wait)'; return $true }
+            if (Test-LauncherAlive) { return $false }
+            if ((Get-Date) -lt $arm.next) { return $false }
+            $arm.next = (Get-Date).AddSeconds(1)
+            $up = $false
+            try { $up = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:$sport/health").StatusCode -eq 200 } catch { }
+            if (-not $up) { return $false }
+            if (Test-Path -LiteralPath $readyF) { Write-RLog 'restarts on: the launcher reported ready (-Wait)'; return $true }
+            Write-FileAtomic $readyF "$(Get-IsoTime) supervisor`r`n"
+            Write-RLog "restarts on: the server answers on 127.0.0.1:$sport/health (the launcher has ended)"
+            $true
+        }
         $p = Start-Srv
         if ($st.retry) { Write-RLog "supervisor started for the DFlash2 -> MTP retry (server pid $($p.Id))" }
         else { Write-RLog "supervisor started: at most $N restarts after a server stop (server pid $($p.Id))" }
@@ -141,11 +163,13 @@ function Invoke-Supervisor([string]$StateFile) {
             while (-not $p.WaitForExit(500)) {
                 if (Test-Path -LiteralPath $stopF) { $why = 'stop'; break }
                 if (-not (Test-Ours)) { $why = 'gone'; break }
+                if (-not $arm.on) { $arm.on = Test-Armed }
             }
             if ($why -eq 'stop') { Write-RLog 'no restart: stopped by stop.ps1'; return }
             if ($why -eq 'gone') { Write-RLog 'no restart: the state file was replaced by a new launcher start'; return }
             $code = Write-ExitFile $p
-            if (-not (Test-Path -LiteralPath $readyF)) {
+            if (-not $arm.on -and (Test-Path -LiteralPath $readyF)) { $arm.on = $true; Write-RLog 'restarts on: the launcher reported ready (-Wait)' }
+            if (-not $arm.on) {
                 # stopped before "ready": the launcher prints the failure (it reads server-exit.txt). It deletes that
                 # file only for its one DFlash2 -> MTP retry; no restart here in either case.
                 $until = (Get-Date).AddSeconds(600)
@@ -161,7 +185,6 @@ function Invoke-Supervisor([string]$StateFile) {
             if (-not (Test-Ours)) { Write-RLog 'no restart: the state file was replaced by a new launcher start'; return }
             $left = @(Get-Process llama-server -ErrorAction SilentlyContinue | Where-Object { $x = ''; try { $x = $_.Path } catch { }; $x -and $x.ToLower().StartsWith(($bin + '\').ToLower()) })
             if ($left.Count) { Write-RLog "no restart: a server of this folder still runs (pid $($left[0].Id))"; return }
-            $sport = [int]$st.server_port
             $bound = @(Get-NetTCPConnection -LocalPort $sport -State Listen -ErrorAction SilentlyContinue).Count -gt 0
             if (-not $bound) {
                 $c = New-Object Net.Sockets.TcpClient
