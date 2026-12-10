@@ -131,6 +131,23 @@ Settings are environment variables, for example `KINTSUGI_CTX=131072 ./start-ser
 top of `start-server.sh`. By default only this computer can connect; `KINTSUGI_HOST=0.0.0.0` opens it to your network:
 then also set `KINTSUGI_KEY_FILE` to a file holding an API key. Logs are in `logs/`.
 
+**Restart after a crash (optional, default off):** `KINTSUGI_RESTART=3 ./start-server.sh --wait`. Then, when the
+server stops after it was ready (for example a crash), a helper process in its own session starts it again with the
+same settings. The number is 1 to 5 and counts all restarts for one start of `start-server.sh` (not per hour); the
+next start of `start-server.sh` begins at 0 again. 0 or not set: off.
+
+- It works with and without `--wait`. With `--wait`, restarts begin at the `ready` line. Without `--wait`, they begin
+  when the launcher has ended and the server answers on this computer (the helper uses `curl`). A stop before that
+  is not restarted.
+- Each step is in `logs/restart.log`: each stop with its exit code (with the signal name, for example
+  `134 (signal 6, SIGABRT)`), each restart, the end. The log of each stopped server is kept as
+  `logs/server-stop-<n>-<time>.log`. The helper writes `logs/supervisor.log` and a few small work files in `logs/`
+  (`restart-state.json`, `server.pid`, `server-exit.txt`, `supervisor.ready`, `restart.stop`).
+- To stop: `./stop.sh` as usual. It stops the helper first, so a stop by `stop.sh` is not restarted.
+- What it does not do: no restart after the limit, when another program uses the server port, or while another
+  server of this folder runs. It does not restart the saved-chats layer. It does not change any setting: if a
+  setting caused the stop (for example out of memory), the restarted server can stop in the same way.
+
 ## What to send back
 
 Copy this into a GitHub issue and fill it in:

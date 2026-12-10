@@ -7,6 +7,20 @@ the same for every version below: when a new bundle comes out, download only the
 
 ## Unreleased
 
+- **Restart after a crash: a new option, off by default (launchers only; issue #42).** `KINTSUGI_RESTART=N`, N = 1 to
+  5 (Windows also `-Restart N`): when the server stops after it was ready, a helper process (the launcher script
+  itself, started with no window on Windows and in its own session on Linux) starts it again with the same program,
+  arguments and environment, at most N times in total for one launcher start. It works with and without `-Wait` /
+  `--wait` (with: from the `ready` line; without: when the launcher has ended and the server answers on 127.0.0.1).
+  A stop before that is not restarted. The steps and exit codes are in `logs/restart.log`; the log of each stopped
+  server is kept as `logs/server-stop-<n>-<time>.log`. `stop.ps1` / `stop.sh` stop the helper first. No restart after
+  the limit, when the server port is in use, or while another server of the folder runs; the saved-chats layer is
+  not restarted. A value other than 0 to 5 stops the start with a usage line (exit 2).
+- With the option not set or 0, nothing changes: the same output, the same server command line and environment, no
+  new file in `logs/`.
+- Tests so far: on the CPU only, with a test program in place of the server (Windows PowerShell 5.1, and the Linux
+  launcher under Git Bash on Windows). Not tested yet: a real server on a GPU, and real Linux.
+
 - **Turing cards: a draft check limit, so that drafting does not change the output (launchers only).** On cards with
   compute capability 7.5 (RTX 20, GTX 16, TITAN RTX, Quadro RTX, T4) the engine computes a batch of 4 or more tokens
   with other kernels than one token. So with drafting on, the output could be different from the output with
